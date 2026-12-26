@@ -12,7 +12,7 @@ using System.Windows.Shapes;
 class DockItem
 {
     public string Key, Name; public App App; public List<Win> Wins = new List<Win>();
-    public Grid G; public Ellipse Dot; public bool Line, Dying; public double Grow, X, W, S = 1; // X, W: where its cell is now
+    public Grid G; public StackPanel Dot; public bool Line, Dying; public double Grow, X, W, S = 1; // X, W: where its cell is now
     public readonly ScaleTransform Scale = new ScaleTransform(); public readonly TranslateTransform Lift = new TranslateTransform(); public DateTime? Bounce;
     public double Cell { get { return (Line ? 17 : Dock2.Cell) * Grow; } }
 }
@@ -100,6 +100,7 @@ class Dock2
             if (over) mouse = x;
         }
         if (!Step(dt)) { hooked = false; CompositionTarget.Rendering -= Frame; }
+        DockItem on = over && !Dragging ? At(mouse) : null; Peek.Watch(on, on == null ? 0 : raise + Below + Under + Base * on.S, raise);
     }
 
     DockItem At(double x) { return Items.FirstOrDefault(i => !i.Line && x >= i.X && x < i.X + i.W); }
@@ -119,7 +120,7 @@ class Dock2
             DockItem it = Items[i]; it.X = x; it.W = w[i]; it.S = it.Cell > 0 ? w[i] / it.Cell : 1; x += w[i];
             Canvas.SetLeft(it.G, it.X + it.W / 2 - it.G.Width / 2);
             if (it.Line) { it.G.Opacity = it.Grow; continue; }
-            it.Scale.ScaleX = it.Scale.ScaleY = it.S * Math.Max(.01, it.Grow); Canvas.SetLeft(it.Dot, it.X + it.W / 2 - 2);
+            it.Scale.ScaleX = it.Scale.ScaleY = it.S * Math.Max(.01, it.Grow); Canvas.SetLeft(it.Dot, it.X + it.W / 2 - it.Dot.Width / 2);
             if (it.Bounce != null)
             {
                 double t = (DateTime.UtcNow - it.Bounce.Value).TotalSeconds; const double hop = .7; double u = t % hop / hop;
@@ -129,7 +130,7 @@ class Dock2
         double gw = Math.Round(x - start + 2 * Pad), gl = Math.Round(start - Pad);
         if (gw != glass.Width || gl != Canvas.GetLeft(glass) || !drawn) { drawn = true; Canvas.SetLeft(glass, gl); if (gw != glass.Width) glass.Width = gw; else glass.Redraw(); }
         DockItem at = over ? At(mouse) : null;
-        if (at == null || at.Dying || Pop.IsOpen || Dragging && at.Key != "bin") tip.Visibility = Visibility.Collapsed;
+        if (at == null || at.Dying || at.Wins.Count > 1 && !Dragging || Pop.IsOpen || Dragging && at.Key != "bin") tip.Visibility = Visibility.Collapsed;
         else
         {
             tipText.Text = Dragging ? "Close " + held.Name : at.Name; tip.Visibility = Visibility.Visible; tip.Measure(new Size(600, 60));
@@ -145,10 +146,10 @@ class Dock2
         var it = new DockItem { Key = key, Name = name, G = new Grid { Width = Base, Height = Base, RenderTransformOrigin = new Point(.5, 1) } };
         it.G.RenderTransform = new TransformGroup { Children = { it.Scale, it.Lift } }; Canvas.SetBottom(it.G, Below + Under);
         var shade = new Border { CornerRadius = new CornerRadius(12), Background = Look.C("#73000000"), Opacity = 0, IsHitTestVisible = false }; // darker while pressed, like on a Mac
-        var b = Look.B(pic, () => { Pop.Close(); click(it); }, name); b.Padding = new Thickness(0); b.Template = PicTemplate;
+        var b = Look.B(pic, () => { Pop.Close(); Peek.Dismiss(); click(it); }, name); b.Padding = new Thickness(0); b.Template = PicTemplate;
         b.PreviewMouseLeftButtonDown += (s, e) => { shade.Opacity = 1; if (it.App != null && it.Wins.Count > 0) { held = it; from = e.GetPosition(Root); } }; b.PreviewMouseLeftButtonUp += (s, e) => shade.Opacity = 0; b.MouseLeave += (s, e) => shade.Opacity = 0;
         it.G.Children.Add(b); it.G.Children.Add(shade);
-        it.Dot = new Ellipse { Width = 4, Height = 4, Fill = Look.Fg, Visibility = Visibility.Hidden, IsHitTestVisible = false }; Canvas.SetBottom(it.Dot, Below + 4);
+        it.Dot = new StackPanel { Orientation = Orientation.Horizontal, Width = 0, Height = 4, IsHitTestVisible = false }; Canvas.SetBottom(it.Dot, Below + 4);
         if (menu != null) b.MouseRightButtonUp += (s, e) => { Pop.Menu("dock" + key, it.X, Look.H - Below - Under - raise - Base * it.S - 8, true, menu(it)); tip.Visibility = Visibility.Collapsed; e.Handled = true; };
         box.Children.Add(it.G); box.Children.Add(it.Dot); return it;
     }
@@ -165,7 +166,7 @@ class Dock2
 
         var left = wins.ToList(); Action<string, App, List<Win>> app = (key, a, mine) =>
         {
-            var it = keep(key, () => Make(key, a.Name, Look.Tile(a.Launch, a.Name), Click, Shell.DockMenu)); it.App = a; it.Wins = mine; it.Dot.Visibility = mine.Count > 0 ? Visibility.Visible : Visibility.Hidden;
+            var it = keep(key, () => Make(key, a.Name, Look.Tile(a.Launch, a.Name), Click, Shell.DockMenu)); it.App = a; it.Wins = mine; Dots(it);
         };
         foreach (App p in Apps.Pins)
         {
@@ -186,9 +187,19 @@ class Dock2
         Items = next; if (first) Step(0); else Hook();
     }
 
+    // one dot for every window; they move closer together when there are many
+    public static double Pitch(int n) { return Math.Min(7, 50.0 / n); }
+    void Dots(DockItem it)
+    {
+        int n = it.Wins.Count; if (n == it.Dot.Children.Count) return;
+        it.Dot.Children.Clear(); it.Dot.Width = n == 0 ? 0 : n * Pitch(n); double d = n == 0 ? 0 : Math.Min(4, Pitch(n) * .7);
+        for (int i = 0; i < n; i++) it.Dot.Children.Add(new Ellipse { Width = d, Height = d, Fill = Look.Fg, Margin = new Thickness((Pitch(n) - d) / 2, 0, (Pitch(n) - d) / 2, 0) });
+        if (Items.Count > 0) Hook();
+    }
+
     // running apps keep the order in which they were first seen
     static readonly List<IntPtr> seen = new List<IntPtr>();
-    static int Order(IntPtr h) { int i = seen.IndexOf(h); if (i < 0) { seen.Add(h); i = seen.Count - 1; } return i; }
+    public static int Order(IntPtr h) { int i = seen.IndexOf(h); if (i < 0) { seen.Add(h); i = seen.Count - 1; } return i; }
 
     void Click(DockItem it)
     {

@@ -185,7 +185,7 @@ class Overlay : Window
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
         ShowInTaskbar = false; ShowActivated = false; Topmost = true; Title = title;
         Left = x; Top = y; Width = w; Height = h; Content = content;
-        SourceInitialized += (s, e) => { H = new WindowInteropHelper(this).Handle; N.SetWindowLong(H, -20, N.GetWindowLong(H, -20) | 0x08000080); };
+        SourceInitialized += (s, e) => { H = new WindowInteropHelper(this).Handle; N.SetWindowLong(H, -20, N.GetWindowLong(H, -20) | 0x08000080); if (Topmost) N.KeepInPeek(H); };
     }
 }
 
@@ -231,7 +231,7 @@ static class Pop
         root.Children.Add(Look.Glass(radius, Look.Dark ? .5 : .6, () => behind, at)); root.Children.Add(inner);
         return root;
     }
-    static Back Photo(double x, double y, double w, double h) { return Back.Screen(new Rect(x - 30, y - 30, w + 60, h + 60), 14) ?? Look.Soft; }
+    public static Back Photo(double x, double y, double w, double h) { return Back.Screen(new Rect(x - 30, y - 30, w + 60, h + 60), 14) ?? Look.Soft; }
 
     // a second click takes the pick back. Closes the menu when the pointer has been away for a moment
     static void Pick(Item i, TextBlock mark)

@@ -178,7 +178,7 @@ static class Shell
         Rect area = dock.Area;
         double up = Taskbar.Raised((int)(Look.H * k)) / k; var reach = new Rect(area.X - 10, area.Y - up - 30, area.Width + 20, area.Height + up + 30);
         bool near = m.X >= 0 && m.X < Look.W && m.Y <= Look.H && (m.Y >= Look.H - Math.Max(2, up) || !dock.Hidden && reach.Contains(m));
-        bool hide = Taskbar.UserHides && !near && !Pop.IsOpen && !dock.Dragging;
+        bool hide = Taskbar.UserHides && !near && !Pop.IsOpen && !Peek.IsOpen && !dock.Dragging;
         if (dock.Hidden && !hide && !gameOnMain) dock.SetBehind(Back.Screen(new Rect(0, Look.H - Dock2.WinH, Look.W, Dock2.WinH), 4) ?? Look.Clear);
         dock.Place(hide, up);
         if (!Taskbar.UserHides && !gameOnMain) Blend(k, up);
@@ -404,6 +404,7 @@ static class Shell
         Stage.Used((IntPtr)1); Stage.Used((IntPtr)2); Stage.Used((IntPtr)1); Stage.Used(IntPtr.Zero); ok(Stage.Age((IntPtr)1) == 0 && Stage.Age((IntPtr)2) == 1 && Stage.Age((IntPtr)3) == int.MaxValue, "the switcher remembers what was used last");
         ok(Live.Same(new[] { 1, 2 }, new[] { 1, 2 }) && !Live.Same(new[] { 1, 2 }, new[] { 1, 3 }) && !Live.Same(new[] { 1 }, null) && !Live.Same(new[] { 1 }, new[] { 1, 2 }), "the glass notices changes behind it");
         var soft = Live.Soften(Enumerable.Range(0, 80 * 40).Select(i => i % 80 < 40 ? 0xC86432 : 0x0A141E).ToArray(), 80, 40, new Rect(5, 6, 80, 40)); ok(soft.W == 20 && soft.H == 10 && soft.Px[0] == 0xC86432 && soft.Px[199] == 0x0A141E && (soft.Px[9] >> 16) < 0xC8 && (soft.Px[9] >> 16) > 0x0A, "the live blur");
+        ok(Enumerable.Range(1, 40).All(n => Dock2.Pitch(n) * n <= 50.001) && Dock2.Pitch(1) == Dock2.Pitch(7), "a dot for every window fits under its icon");
         ok(Stage.Next(0, 1, 3) == 1 && Stage.Next(2, 1, 3) == 0 && Stage.Next(0, -1, 3) == 2 && Stage.Next(-1, 1, 3) == 0 && Stage.Next(0, 1, 1) == 0 && Stage.Next(0, -7, 3) == 2, "the switcher goes round");
         Func<int, bool, bool> key = (vk, up) => Stage.Tapped(vk, up, false, false);
         ok(!key(0x5B, false) && key(0x5B, true) && !key(0x5B, true) && !key(0x5B, false) && !key(0x45, false) && !key(0x45, true) && !key(0x5B, true) && !Stage.Tapped(0x5B, false, false, true) && !key(0x5B, true) && !key(0x5C, false) && !Stage.Tapped(0x5C, false, true, false) && key(0x5C, true), "only a tap of the Windows key alone opens search");

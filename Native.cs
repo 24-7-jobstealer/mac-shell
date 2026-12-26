@@ -164,6 +164,9 @@ static class N
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfo(int what, int n, StringBuilder s, int flags);
     public static string Wallpaper() { var s = new StringBuilder(300); SystemParametersInfo(0x73, 300, s, 0); return s.ToString(); }
 
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int v, int size);
+    public static void KeepInPeek(IntPtr h) { int yes = 1; DwmSetWindowAttribute(h, 12, ref yes, 4); } // stays visible while other windows turn to glass
+
     public static void Keys(params byte[] vk)
     {
         foreach (byte k in vk) keybd_event(k, 0, 0, IntPtr.Zero);

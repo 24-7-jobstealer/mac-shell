@@ -23,7 +23,7 @@ using Point = System.Windows.Point;
 // Hold Alt and press Tab or the arrows to move, let go to switch. A click switches too, Esc stays where you were.
 static class Stage
 {
-    class Card { public Win W; public Border Face; public ScaleTransform Size; }
+    public class Card { public Win W; public Border Face; public ScaleTransform Size; }
     public static bool On, WinKey; // WinKey: a tap of the Windows key opens search
     public static readonly Dictionary<IntPtr, BitmapSource> Pics = new Dictionary<IntPtr, BitmapSource>(); // a minimized window cannot be photographed, so it keeps its last picture
     static List<Card> cards = new List<Card>(); static int sel; static Window win; static IntPtr from;
@@ -103,7 +103,7 @@ static class Stage
         Pop.Close(); from = N.GetForegroundWindow();
         POINT p; N.GetCursorPos(out p); string kind = N.Class(from); // the monitor of the front window, or the pointer's when the desktop is in front
         var here = from == IntPtr.Zero || kind == "Progman" || kind == "WorkerW" ? System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(p.X, p.Y)) : System.Windows.Forms.Screen.FromHandle(from);
-        var all = Apps.Windows(); foreach (IntPtr gone in Pics.Keys.Where(h => !all.Any(x => x.H == h)).ToList()) Pics.Remove(gone);
+        Tidy(); var all = Apps.Windows();
         if (all.Any(x => x.H == from)) Used(from);
         var list = all.Where(x => System.Windows.Forms.Screen.FromHandle(x.H).DeviceName == here.DeviceName).OrderBy(x => Age(x.H)).ToList(); if (list.Count == 0) { open = false; return; } // last used first; the ones not used since Mac Shell started keep Windows' order
         sel = Next(list[0].H == from ? 0 : back ? 0 : -1, (back ? -1 : 1) + pending, list.Count); pending = 0;
@@ -118,13 +118,12 @@ static class Stage
         t.Tick += (o, e) => { t.Stop(); if (win != v) return; v.Left = s.X; ((UIElement)v.Content).BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.2, 1, TimeSpan.FromSeconds(.14))); }; t.Start();
         foreach (Card c in cards)
         {
-            Card k = c; if (N.IsIconic(k.W.H)) continue;
-            Task.Run(() => { var pic = Photo(k.W.H); if (pic != null) v.Dispatcher.BeginInvoke((Action)(() => { if (win != v) return; Pics[k.W.H] = pic; Dress(k); if (cards.IndexOf(k) == sel) Center(); })); });
+            Card k = c; Shoot(k, () => win == v, () => { if (cards.IndexOf(k) == sel) Center(); });
         }
     }
 
     static void Move(int step) { if (win == null) { pending += step; return; } sel = Next(sel, step, cards.Count); Paint(); }
-    static void Pick(int i) { IntPtr h = cards[i].W.H; var v = win; win = null; open = false; Shell.Raise(h); v.Close(); } // raise first: only the program in front may choose what comes next
+    static void Pick(int i) { if (win == null || i < 0) return; IntPtr h = cards[i].W.H; var v = win; win = null; open = false; Shell.Raise(h); v.Close(); } // raise first: only the program in front may choose what comes next
     static void Cancel() { var v = win; if (v == null) return; win = null; N.SetForegroundWindow(from); v.Close(); }
 
     public static FrameworkElement Body(List<Win> list, double w, double h)
@@ -135,16 +134,42 @@ static class Stage
         cards = list.Select(x => new Card { W = x, Size = new ScaleTransform(1, 1) }).ToList();
         for (int i = 0; i < cards.Count; i++)
         {
-            Card c = cards[i]; int k = i; c.Face = new Border { Width = 320, Height = 200, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(5) }; Dress(c);
-            var g = new Grid { Width = wide, Height = high, Background = Brushes.Transparent, RenderTransform = c.Size, RenderTransformOrigin = new Point(.5, .5) }; g.Children.Add(Tilt(c.Face));
+            Card c = cards[i]; c.Face = new Border { Width = 320, Height = 200, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(5) }; Dress(c);
+            var g = new Grid { Width = wide, Height = high, Background = Brushes.Transparent }; g.Children.Add(Tilt(c.Face));
             var icon = Look.Tile(c.W.App.Launch, c.W.App.Name); icon.Width = icon.Height = high * .27; icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Bottom; g.Children.Add(icon);
-            var b = Look.B(g, () => Pick(k), c.W.App.Name + ", " + c.W.Title); b.Template = Lights.Bare; b.Focusable = false; b.Cursor = Cursors.Hand; b.Margin = new Thickness(0, 12, 24, 12); side.Children.Add(b);
+            var b = Look.B(g, () => Pick(cards.IndexOf(c)), c.W.App.Name + ", " + c.W.Title); b.Template = Lights.Bare; b.Focusable = false; b.Cursor = Cursors.Hand;
+            var cell = new Grid { Margin = new Thickness(0, 12, 24, 12), RenderTransform = c.Size, RenderTransformOrigin = new Point(.5, .5) }; cell.Children.Add(b); side.Children.Add(cell);
+            var cross = Cross(() => Quit(c, () => Drop(c, side, cell), () => Pick(cards.IndexOf(c))), c.W.Title); cross.Margin = new Thickness(0, high * .08 - 10, wide * .117 - 10, 0); cell.Children.Add(cross); // on the tilted picture's far corner
         }
         big = new Border { CornerRadius = new CornerRadius(14), HorizontalAlignment = HorizontalAlignment.Center, Effect = Look.Shadow(40, .6) }; bigIcon = new ContentControl { Width = 30, Height = 30, Margin = new Thickness(0, 0, 10, 0) }; bigText = Look.T("", 17, Brushes.White, true); bigText.MaxWidth = room.Width - 60;
         var name = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 22, 0, 0) }; name.Children.Add(bigIcon); name.Children.Add(bigText);
         var middle = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(strip + 24, 0, 0, 0) }; middle.Children.Add(big); middle.Children.Add(name);
         var root = new Grid { Width = w, Height = h, Background = new ImageBrush(Look.Sharp) { Stretch = Stretch.UniformToFill } };
         root.Children.Add(new Border { Background = Look.C("#66000000") }); root.Children.Add(middle); root.Children.Add(side); Paint(); return root;
+    }
+
+    // the red cross that closes a window
+    public static Button Cross(Action act, string title)
+    {
+        var dot = new System.Windows.Shapes.Ellipse { Width = 20, Height = 20, Fill = Look.C("#FF5F57"), Stroke = Look.C("#40000000"), StrokeThickness = .5 }; var g = new Grid { Background = Brushes.Transparent }; g.Children.Add(dot);
+        g.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M0,0 L7,7 M7,0 L0,7"), Stroke = Brushes.White, StrokeThickness = 1.8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        var b = Look.B(g, act, "Close " + title); b.Template = Lights.Bare; b.Focusable = false; b.HorizontalAlignment = HorizontalAlignment.Right; b.VerticalAlignment = VerticalAlignment.Top; b.Cursor = Cursors.Hand;
+        b.MouseEnter += (s, e) => dot.Fill = Look.C("#E0281E"); b.MouseLeave += (s, e) => dot.Fill = Look.C("#FF5F57"); return b;
+    }
+
+    // asks the window to close, the way its own cross does. `stays`: it is still there after a while, most likely with a question such as saving
+    public static void Quit(Card c, Action gone, Action stays)
+    {
+        if (c.Face.Opacity < 1) return; // asked already
+        c.Face.Opacity = .3; Shell.Command(c.W.H, 0xF060); var asked = DateTime.UtcNow; var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+        t.Tick += (s, e) => { if (!N.IsAppWindow(c.W.H)) { t.Stop(); gone(); } else if (DateTime.UtcNow - asked > TimeSpan.FromSeconds(2)) { t.Stop(); c.Face.Opacity = 1; stays(); } }; t.Start();
+    }
+
+    static void Drop(Card c, Panel side, UIElement cell)
+    {
+        int i = cards.IndexOf(c); if (win == null || i < 0) return;
+        if (cards.Count == 1) { open = false; Cancel(); return; }
+        cards.RemoveAt(i); side.Children.Remove(cell); if (i < sel || sel == cards.Count) sel--; Paint();
     }
 
     // leans the picture back, its left edge nearer
@@ -160,11 +185,11 @@ static class Stage
 
     static readonly System.Windows.Media.Brush Blank = new System.Windows.Media.LinearGradientBrush(System.Windows.Media.Color.FromRgb(58, 59, 68), System.Windows.Media.Color.FromRgb(28, 28, 34), 90);
     // the window's picture, or its icon on a plain card while there is none
-    static void Dress(Card c)
+    public static void Dress(Card c)
     {
         BitmapSource pic; Pics.TryGetValue(c.W.H, out pic);
         c.Face.Background = pic == null ? Blank : new ImageBrush(pic) { Stretch = Stretch.UniformToFill, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
-        if (pic != null) c.Face.Child = null; else if (c.Face.Child == null) { var i = Look.Tile(c.W.App.Launch, c.W.App.Name); i.Width = i.Height = 90; c.Face.Child = i; }
+        if (pic != null) c.Face.Child = null; else if (c.Face.Child == null) { var i = Look.Tile(c.W.App.Launch, c.W.App.Name); i.Width = i.Height = Math.Min(90, c.Face.Height / 2); c.Face.Child = i; }
         RenderOptions.SetBitmapScalingMode(c.Face, BitmapScalingMode.HighQuality);
     }
 
@@ -189,6 +214,13 @@ static class Stage
     // ---- pictures of windows, kept in memory only
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, int flags);
     [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+    public static void Tidy() { foreach (IntPtr gone in Pics.Keys.Where(h => !N.IsAppWindow(h)).ToList()) Pics.Remove(gone); }
+    // takes a new picture in the background and puts it on the card, if it is still wanted by then
+    public static void Shoot(Card c, Func<bool> wanted, Action then)
+    {
+        if (N.IsIconic(c.W.H)) return; var ui = Dispatcher.CurrentDispatcher;
+        Task.Run(() => { var pic = Photo(c.W.H); if (pic != null) ui.BeginInvoke((Action)(() => { if (!wanted()) return; Pics[c.W.H] = pic; Dress(c); then(); })); });
+    }
     public static BitmapSource Photo(IntPtr h)
     {
         if (IsHungAppWindow(h)) return null; // it would never answer
