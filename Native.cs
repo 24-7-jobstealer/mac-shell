@@ -161,6 +161,9 @@ static class N
 
     public static RECT Bounds(IntPtr h) { RECT r; if (DwmGetWindowRect(h, 9, out r, 16) != 0) GetWindowRect(h, out r); return r; }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfo(int what, int n, StringBuilder s, int flags);
+    public static string Wallpaper() { var s = new StringBuilder(300); SystemParametersInfo(0x73, 300, s, 0); return s.ToString(); }
+
     public static void Keys(params byte[] vk)
     {
         foreach (byte k in vk) keybd_event(k, 0, 0, IntPtr.Zero);

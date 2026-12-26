@@ -2,15 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
-// Pixels that lie behind a piece of glass. X, Y: where the first pixel sits on the screen.
+// Pixels that lie behind a piece of glass. X, Y: where the first pixel sits on the screen. Step: how far apart the pixels are.
 class Back
 {
-    public int[] Px; public int W, H; public double X, Y;
+    public int[] Px; public int W, H; public double X, Y, Step = 1;
 
     public static Back From(BitmapSource s, double x, double y)
     {
@@ -55,6 +58,7 @@ class Back
     }
 
     // what is on the screen right now, kept in memory only. Call it before our own window shows there
+    static int[] shot = new int[0]; // used again for every panel: a new one each time piles up megabytes until the next clean-up
     public static Back Screen(Rect r, double blur)
     {
         double k = Shell.Scale; int w = (int)(r.Width * k), h = (int)(r.Height * k);
@@ -64,6 +68,11 @@ class Back
             {
                 using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen((int)(r.X * k), (int)(r.Y * k), 0, 0, bmp.Size);
                 var d = bmp.LockBits(new System.Drawing.Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, bmp.PixelFormat);
+                if (blur > 10)
+                {
+                    if (shot.Length < w * h) shot = new int[w * h];
+                    Marshal.Copy(d.Scan0, shot, 0, w * h); bmp.UnlockBits(d); return Live.Soften(shot, w, h, r);
+                }
                 var src = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, d.Scan0, d.Stride * h, d.Stride);
                 bmp.UnlockBits(d);
                 return From(Look.Paint(new ImageBrush(src) { Stretch = Stretch.Fill }, r.Width, r.Height, blur, 0), r.X, r.Y);
@@ -79,15 +88,22 @@ class Glass : FrameworkElement
 {
     public Func<Back> Behind; public Func<Size, Point> At;
     public double Radius, Bezel = 20, Bend = 30, TintA = .5; public Color Tint;
-    BitmapSource img;
+    BitmapSource img; int w, h; Point p; public int Tall { get { return h; } }
 
     public void Redraw()
     {
-        int w = (int)Math.Ceiling(ActualWidth), h = (int)Math.Ceiling(ActualHeight);
+        w = (int)Math.Ceiling(ActualWidth); h = (int)Math.Ceiling(ActualHeight);
         if (w < 1 || h < 1) return;
-        Point p = At(RenderSize);
-        img = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, Draw(Behind(), p.X, p.Y, w, h, Radius, Bezel, Bend, Tint, TintA), w * 4);
-        InvalidateVisual();
+        p = At(RenderSize); img = Image(Look(Behind(), p, w, h), w, h); InvalidateVisual();
+    }
+    int[] Look(Back b, Point at, int width, int height) { return Draw(b, at.X, at.Y, width, height, Radius, Bezel, Bend, Tint, TintA); }
+    static BitmapSource Image(int[] px, int width, int height) { return BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, px, width * 4); }
+
+    // called from another thread, which does the drawing
+    public void Update(Back b)
+    {
+        int width = w, height = h; if (width < 1 || height < 1) return; var next = Look(b, p, width, height);
+        Dispatcher.BeginInvoke((Action)(() => { Behind = () => b; if (width != w || height != h) { Redraw(); return; } img = Image(next, w, h); InvalidateVisual(); })).Wait(TimeSpan.FromSeconds(1));
     }
     protected override void OnRenderSizeChanged(SizeChangedInfo i) { base.OnRenderSizeChanged(i); Redraw(); }
     protected override void OnRender(DrawingContext dc) { if (img != null) dc.DrawImage(img, new Rect(0, 0, img.PixelWidth, img.PixelHeight)); }
@@ -97,7 +113,7 @@ class Glass : FrameworkElement
     // one colour channel, blended from the four nearest pixels
     static double Pick(Back b, double x, double y, int shift)
     {
-        x = Math.Max(0, Math.Min(b.W - 1.001, x)); y = Math.Max(0, Math.Min(b.H - 1.001, y));
+        x = (x + .5) / b.Step - .5; y = (y + .5) / b.Step - .5; x = Math.Max(0, Math.Min(b.W - 1.001, x)); y = Math.Max(0, Math.Min(b.H - 1.001, y));
         int i = (int)x, j = (int)y, o = j * b.W + i; double fx = x - i, fy = y - j;
         return (((b.Px[o] >> shift) & 255) * (1 - fx) + ((b.Px[o + 1] >> shift) & 255) * fx) * (1 - fy) + (((b.Px[o + b.W] >> shift) & 255) * (1 - fx) + ((b.Px[o + b.W + 1] >> shift) & 255) * fx) * fy;
     }
@@ -129,6 +145,87 @@ class Glass : FrameworkElement
                 o[y * w + x] = (int)(255 * cover) << 24 | (int)(Clamp(r / 255) * 255 * cover) << 16 | (int)(Clamp(g / 255) * 255 * cover) << 8 | (int)(Clamp(l / 255) * 255 * cover);
             }
         });
+        return o;
+    }
+}
+
+// Keeps the glass of an open panel up to date with what moves behind it. Windows' magnifier can leave one window out of the picture,
+// so the panel does not see itself and still shows up in screenshots and streams. Runs on a thread of its own, and only draws when something changed.
+static class Live
+{
+    [StructLayout(LayoutKind.Sequential)] struct Head { public int W, H; public Guid Format; public int Stride, Offset; public IntPtr Size; }
+    delegate bool Got(IntPtr h, IntPtr src, Head sh, IntPtr dst, Head dh, RECT a, RECT b, IntPtr dirty);
+    [DllImport("magnification.dll")] static extern bool MagInitialize();
+    [DllImport("magnification.dll")] static extern bool MagSetWindowSource(IntPtr h, RECT r);
+    [DllImport("magnification.dll")] static extern bool MagSetWindowFilterList(IntPtr h, int mode, int n, IntPtr[] l);
+    [DllImport("magnification.dll")] static extern bool MagSetImageScalingCallback(IntPtr h, Got f);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+
+    // one thread and one magnifier, made at the first use and kept: Windows does not give everything back when they end
+    static IntPtr mag; static int[] px; static int w, rows; static bool came;
+    static readonly Got got = (m, src, sh, dst, dh, a, b, d) => { came = true; w = sh.Stride / 4; rows = sh.H; if (px == null || px.Length != w * rows) px = new int[w * rows]; Marshal.Copy(src + sh.Offset, px, 0, px.Length); return true; };
+    static volatile Action next; static readonly AutoResetEvent go = new AutoResetEvent(false); static Thread worker;
+    public static void Follow(Window panel, IntPtr h, Glass glass, Rect area)
+    {
+        bool closed = false; panel.Closed += (s, e) => closed = true; double k = Shell.Scale; // scale is read here, on the panel's own thread
+        next = () => Run(h, glass, area, k, () => closed); go.Set(); if (worker != null) return;
+        worker = new Thread(() => { while (go.WaitOne()) try { next(); } catch (Exception e) { Shell.Log(e); } }) { IsBackground = true, Priority = ThreadPriority.BelowNormal }; // after an error the panel keeps the picture it opened with
+        worker.SetApartmentState(ApartmentState.STA); worker.Start();
+    }
+
+    static void Run(IntPtr h, Glass glass, Rect area, double k, Func<bool> closed)
+    {
+        if (mag == IntPtr.Zero)
+        {
+            if (!MagInitialize()) return;
+            IntPtr host = CreateWindowEx(0x80000, "Static", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); // never shown
+            mag = CreateWindowEx(0, "Magnifier", "", 0x50000000, 0, 0, 0, 0, host, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); MagSetImageScalingCallback(mag, got);
+        }
+        if (!MagSetWindowFilterList(mag, 0, 1, new[] { h })) return;
+        int[] last = null; double full = area.Height, high = 0; var r = new RECT(); var clock = new System.Diagnostics.Stopwatch();
+        while (!closed())
+        {
+            clock.Restart(); came = false; double want = Math.Min(full, glass.Tall + 60); // only what shows: the empty panel is a tenth of the full one
+            if (want != high)
+            {
+                area.Height = high = want; r = new RECT { L = (int)(area.X * k), T = (int)(area.Y * k), R = (int)(area.Right * k), B = (int)(area.Bottom * k) };
+                N.SetWindowPos(mag, IntPtr.Zero, r.L, r.T, r.R - r.L, r.B - r.T, 0x10);
+            }
+            if (!MagSetWindowSource(mag, r) || !came) return;
+            if (!Same(px, last)) { glass.Update(Soften(px, w, rows, area)); var old = last; last = px; px = old; } // the two take turns, so a look needs no new memory
+            Thread.Sleep(Math.Max(33, (int)clock.ElapsedMilliseconds)); // never busy more than half the time
+        }
+    }
+
+    public static bool Same(int[] a, int[] b)
+    {
+        if (b == null || a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    // the blur behind panels, on a quarter of the size: the glass fills in between
+    public static Back Soften(int[] px, int w, int h, Rect area)
+    {
+        int sw = Math.Max(2, (int)(area.Width / 4)), sh = Math.Max(2, (int)(area.Height / 4)); var o = new int[sw * sh];
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++)
+            {
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int j = y * h / sh; j < (y + 1) * h / sh; j++) for (int i = x * w / sw; i < (x + 1) * w / sw; i++) { int c = px[j * w + i]; r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; n++; }
+                if (n > 0) o[y * sw + x] = r / n << 16 | g / n << 8 | b / n;
+            }
+        return new Back { Px = Smooth(Smooth(o, sw, sh, true), sw, sh, false), W = sw, H = sh, X = area.X, Y = area.Y, Step = 4 };
+    }
+    static int[] Smooth(int[] s, int w, int h, bool across)
+    {
+        var o = new int[s.Length]; int step = across ? 1 : w, last = (across ? w : h) - 1;
+        for (int i = 0; i < s.Length; i++)
+        {
+            int at = across ? i % w : i / w, r = 0, g = 0, b = 0;
+            for (int d = -2; d <= 2; d++) { int c = s[i + (Math.Max(0, Math.Min(last, at + d)) - at) * step], m = 3 - Math.Abs(d); r += (c >> 16 & 255) * m; g += (c >> 8 & 255) * m; b += (c & 255) * m; }
+            o[i] = r / 9 << 16 | g / 9 << 8 | b / 9;
+        }
         return o;
     }
 }

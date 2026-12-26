@@ -20,7 +20,7 @@ static class Shell
     static readonly List<Overlay> bars = new List<Overlay>();
     static Overlay dockWin; static Dock2 dock;
     static List<Win> wins = new List<Win>();
-    static string look; static int tick;
+    static string look, paper = ""; static int tick;
     public static IntPtr Active; // the user's window in front, never one of ours
 
     public static void Log(Exception e) { try { File.AppendAllText(Path.Combine(Dir, "error.log"), DateTime.Now + "  " + e + "\r\n"); } catch (IOException) { } }
@@ -184,7 +184,8 @@ static class Shell
 
         if (tick++ % 5 != 0) return;
         if (!Taskbar.Shown) Taskbar.Conceal();
-        if (Taskbar.TurnedOff()) { Refresh(); return; }
+        string now = N.Wallpaper(); bool other = now != paper; paper = now; // the Settings app changes the wallpaper without telling anyone
+        if (Taskbar.TurnedOff() || other) { Refresh(); return; }
         wins = Apps.Windows(); dock.Update(wins); Lights.Sync(wins);
         var w = wins.FirstOrDefault(x => x.H == Active);
         Bar.Tick(w != null ? w.App.Name : "Desktop");
@@ -400,6 +401,8 @@ static class Shell
         ok(Finder.IsType(".txt") && Finder.IsType(".7z") && !Finder.IsType("txt") && !Finder.IsType(".") && !Finder.IsType(".a b") && !Finder.IsType("..\\x"), "file types in search");
         ok(!Finder.Usable("") && !Finder.Usable(null) && !Finder.Usable("  ") && !Finder.Usable("a|b") && Finder.Usable(Dir), "search skips results without a real file");
         Stage.Used((IntPtr)1); Stage.Used((IntPtr)2); Stage.Used((IntPtr)1); Stage.Used(IntPtr.Zero); ok(Stage.Age((IntPtr)1) == 0 && Stage.Age((IntPtr)2) == 1 && Stage.Age((IntPtr)3) == int.MaxValue, "the switcher remembers what was used last");
+        ok(Live.Same(new[] { 1, 2 }, new[] { 1, 2 }) && !Live.Same(new[] { 1, 2 }, new[] { 1, 3 }) && !Live.Same(new[] { 1 }, null) && !Live.Same(new[] { 1 }, new[] { 1, 2 }), "the glass notices changes behind it");
+        var soft = Live.Soften(Enumerable.Range(0, 80 * 40).Select(i => i % 80 < 40 ? 0xC86432 : 0x0A141E).ToArray(), 80, 40, new Rect(5, 6, 80, 40)); ok(soft.W == 20 && soft.H == 10 && soft.Px[0] == 0xC86432 && soft.Px[199] == 0x0A141E && (soft.Px[9] >> 16) < 0xC8 && (soft.Px[9] >> 16) > 0x0A, "the live blur");
         ok(Stage.Next(0, 1, 3) == 1 && Stage.Next(2, 1, 3) == 0 && Stage.Next(0, -1, 3) == 2 && Stage.Next(-1, 1, 3) == 0 && Stage.Next(0, 1, 1) == 0 && Stage.Next(0, -7, 3) == 2, "the switcher goes round");
         Func<int, bool, bool> key = (vk, up) => Stage.Tapped(vk, up, false, false);
         ok(!key(0x5B, false) && key(0x5B, true) && !key(0x5B, true) && !key(0x5B, false) && !key(0x45, false) && !key(0x45, true) && !key(0x5B, true) && !Stage.Tapped(0x5B, false, false, true) && !key(0x5B, true) && !key(0x5C, false) && !Stage.Tapped(0x5C, false, true, false) && key(0x5C, true), "only a tap of the Windows key alone opens search");

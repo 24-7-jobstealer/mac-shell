@@ -43,7 +43,10 @@ static class Look
     public static Brush Line { get { return C(Dark ? "#30FFFFFF" : "#22000000"); } }
     public static Brush Chip { get { return C(Dark ? "#1FFFFFFF" : "#66FFFFFF"); } }
 
-    static string WallpaperFile { get { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper"); } }
+    // "" for a plain colour. Windows' own copy (TranscodedWallpaper) is only a fallback: it is not always renewed when the wallpaper changes
+    // shortcut: a phone photo stored sideways is read sideways; turn it by its orientation tag if the bar's colours look wrong
+    static string WallpaperFile { get { string s = N.Wallpaper(); return s == "" || File.Exists(s) ? s : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper"); } }
+    static System.Drawing.Color Plain { get { return System.Drawing.SystemColors.Desktop; } }
 
     static bool ReadDark()
     {
@@ -54,7 +57,7 @@ static class Look
     // changes when the theme, the wallpaper or the screens change
     public static string Signature()
     {
-        return ReadDark() + "|" + Opt.All + Taskbar.UserHides + "|" + (File.Exists(WallpaperFile) ? File.GetLastWriteTimeUtc(WallpaperFile).Ticks : 0) + "|" +
+        string f = WallpaperFile; return ReadDark() + "|" + Opt.All + Taskbar.UserHides + "|" + N.Wallpaper() + (File.Exists(f) ? File.GetLastWriteTimeUtc(f).Ticks : Plain.ToArgb()) + "|" +
             string.Join(";", System.Windows.Forms.Screen.AllScreens.Select(s => s.DeviceName + s.Bounds + s.Primary));
     }
 
@@ -63,14 +66,15 @@ static class Look
     {
         Dark = ReadDark(); DarkIcons = Opt.Get("dark icons", Dark); W = SystemParameters.PrimaryScreenWidth; H = SystemParameters.PrimaryScreenHeight;
         Brush paper = C(Dark ? "#1C2748" : "#8FB8DE");
-        if (File.Exists(WallpaperFile))
+        string file = WallpaperFile; if (file == "") paper = new SolidColorBrush(Color.FromRgb(Plain.R, Plain.G, Plain.B));
+        if (File.Exists(file))
             try
             {
-                var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.StreamSource = new MemoryStream(File.ReadAllBytes(WallpaperFile)); bi.EndInit(); bi.Freeze();
+                var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = (int)W; // the original can be huge
+                bi.StreamSource = new MemoryStream(File.ReadAllBytes(file)); bi.EndInit(); bi.Freeze();
                 paper = new ImageBrush(bi) { Stretch = Stretch.UniformToFill };
             }
-            catch (NotSupportedException) { } catch (IOException) { }
+            catch (NotSupportedException) { } catch (IOException) { } catch (FileFormatException) { } catch (UnauthorizedAccessException) { }
         Sharp = Paint(paper, W, H, 0, 0); SoftImage = Paint(paper, W, H, 18, 24); Soft = Back.From(SoftImage, 0, 0); Clear = Back.From(Paint(paper, W, H, 3, 6), 0, 0);
         menuStyle = ButtonStyle("#2F6FE0", "White", 8, 1); plainStyle = ButtonStyle(Dark ? "#26FFFFFF" : "#1A000000", Fg.ToString(), 6, 1);
         sliderStyle = (Style)XamlReader.Parse("<Style " + NS + "TargetType='Slider'><Setter Property='IsMoveToPointEnabled' Value='True'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Slider'><Grid Height='24' Background='Transparent'><Border Height='6' CornerRadius='3' Background='#40808080'/><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Command='Slider.DecreaseLarge' Focusable='False'><RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Height='6' CornerRadius='3' Background='#2F7CF6'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Ellipse Width='20' Height='20' Fill='White' Stroke='#40000000' StrokeThickness='.5'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate></Setter.Value></Setter></Style>");
@@ -346,7 +350,8 @@ static class Pop
     {
         if (Toggle("search")) { id = null; return; }
         TextBox t; var body = SearchBody("", false, out t); double x = (Look.W - SearchW) / 2, y = Look.H * .2;
-        Open(Panel(body, 28, Photo(x, y, SearchW, Math.Min(760, Look.H - y - 30)), n => new Point(x, y)), x - 16, y - 16, 0, 0, "Search", t);
+        double h = Math.Min(760, Look.H - y - 30); var panel = Panel(body, 28, Photo(x, y, SearchW, h), n => new Point(x, y));
+        Open(panel, x - 16, y - 16, 0, 0, "Search", t); if (win != null) Live.Follow(win, new WindowInteropHelper(win).Handle, panel.Children.OfType<Glass>().First(), new Rect(x - 30, y - 30, SearchW + 60, h + 60));
         Apps.Reload();
     }
 
