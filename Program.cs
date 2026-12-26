@@ -129,9 +129,10 @@ static class Shell
         Build();
     }
 
+    // search takes the keyboard before it opens: what is typed meanwhile then waits for it, and typing elsewhere cannot make Windows refuse it the front
     static IntPtr Hotkeys(IntPtr h, int m, IntPtr w, IntPtr l, ref bool done)
     {
-        if (m == 0x312) { done = true; int id = (int)w; if (id == 1) Quit(); else if (id == 2 || id == 5) Pop.Search(); else Stage.Open(id == 4); }
+        if (m == 0x312) { done = true; int id = (int)w; if (id == 1) Quit(); else if (id == 2 || id == 5) { if (!Pop.IsOpen) { Pop.From = N.GetForegroundWindow(); N.SetForegroundWindow(h); } Pop.Search(); } else Stage.Open(id == 4); }
         return IntPtr.Zero;
     }
 

@@ -21,6 +21,7 @@ The dock starts with the apps pinned to your Windows taskbar.
 | Search | tap the Windows key |
 | Start menu | Ctrl+Esc |
 | Switch windows | Alt+Tab, for the monitor you are on |
+| Show desktop | click the far right corner of the menu bar, again to go back |
 | Windows taskbar | hold the mouse at the bottom edge for 2.5 seconds |
 | Close an app | drag it from the dock onto the bin (nothing is deleted) |
 | Window buttons | green minimizes, yellow maximizes, red closes |

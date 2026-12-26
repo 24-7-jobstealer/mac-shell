@@ -159,11 +159,12 @@ static class Live
     [DllImport("magnification.dll")] static extern bool MagSetWindowSource(IntPtr h, RECT r);
     [DllImport("magnification.dll")] static extern bool MagSetWindowFilterList(IntPtr h, int mode, int n, IntPtr[] l);
     [DllImport("magnification.dll")] static extern bool MagSetImageScalingCallback(IntPtr h, Got f);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
 
     // one thread and one magnifier, made at the first use and kept: Windows does not give everything back when they end
-    static IntPtr mag; static int[] px; static int w, rows; static bool came;
-    static readonly Got got = (m, src, sh, dst, dh, a, b, d) => { came = true; w = sh.Stride / 4; rows = sh.H; if (px == null || px.Length != w * rows) px = new int[w * rows]; Marshal.Copy(src + sh.Offset, px, 0, px.Length); return true; };
+    static IntPtr host, mag; static int[] px; static int w, rows, need, madeW, madeH; static bool came, on;
+    static readonly Got got = (m, src, sh, dst, dh, a, b, d) => { came = true; w = sh.Stride / 4; rows = Math.Min(need, sh.H); if (px == null || px.Length != w * rows) px = new int[w * rows]; Marshal.Copy(src + sh.Offset, px, 0, px.Length); return true; };
     static volatile Action next; static readonly AutoResetEvent go = new AutoResetEvent(false); static Thread worker;
     public static void Follow(Window panel, IntPtr h, Glass glass, Rect area)
     {
@@ -175,24 +176,21 @@ static class Live
 
     static void Run(IntPtr h, Glass glass, Rect area, double k, Func<bool> closed)
     {
-        if (mag == IntPtr.Zero)
+        var r = new RECT { L = (int)(area.X * k), T = (int)(area.Y * k), R = (int)(area.Right * k), B = (int)(area.Bottom * k) };
+        if (madeW != r.R - r.L || madeH != r.B - r.T) // never resize a magnifier in use: Windows then crashes the whole program
         {
-            if (!MagInitialize()) return;
-            IntPtr host = CreateWindowEx(0x80000, "Static", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); // never shown
-            mag = CreateWindowEx(0, "Magnifier", "", 0x50000000, 0, 0, 0, 0, host, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); MagSetImageScalingCallback(mag, got);
+            if (!on && !(on = MagInitialize())) return;
+            if (host != IntPtr.Zero) DestroyWindow(host);
+            madeW = r.R - r.L; madeH = r.B - r.T; host = CreateWindowEx(0x80000, "Static", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); // never shown
+            mag = CreateWindowEx(0, "Magnifier", "", 0x50000000, 0, 0, madeW, madeH, host, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); MagSetImageScalingCallback(mag, got);
         }
         if (!MagSetWindowFilterList(mag, 0, 1, new[] { h })) return;
-        int[] last = null; double full = area.Height, high = 0; var r = new RECT(); var clock = new System.Diagnostics.Stopwatch();
+        int[] last = null; var clock = new System.Diagnostics.Stopwatch();
         while (!closed())
         {
-            clock.Restart(); came = false; double want = Math.Min(full, glass.Tall + 60); // only what shows: the empty panel is a tenth of the full one
-            if (want != high)
-            {
-                area.Height = high = want; r = new RECT { L = (int)(area.X * k), T = (int)(area.Y * k), R = (int)(area.Right * k), B = (int)(area.Bottom * k) };
-                N.SetWindowPos(mag, IntPtr.Zero, r.L, r.T, r.R - r.L, r.B - r.T, 0x10);
-            }
+            clock.Restart(); came = false; need = Math.Min(madeH, (int)((glass.Tall + 60) * k)); // only what shows: the empty panel is a tenth of the full one
             if (!MagSetWindowSource(mag, r) || !came) return;
-            if (!Same(px, last)) { glass.Update(Soften(px, w, rows, area)); var old = last; last = px; px = old; } // the two take turns, so a look needs no new memory
+            if (!Same(px, last)) { glass.Update(Soften(px, w, rows, new Rect(area.X, area.Y, area.Width, rows / k))); var old = last; last = px; px = old; } // the two take turns, so a look needs no new memory
             Thread.Sleep(Math.Max(33, (int)clock.ElapsedMilliseconds)); // never busy more than half the time
         }
     }

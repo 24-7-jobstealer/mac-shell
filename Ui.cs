@@ -195,6 +195,7 @@ class Item { public string Text, Key; public Action Do; public bool On, Switch; 
 static class Pop
 {
     static Window win; static string id; static readonly List<Item> picked = new List<Item>(); static System.Windows.Threading.DispatcherTimer leave;
+    public static IntPtr From; // the window search took the keyboard from
     public static bool IsOpen { get { return win != null; } }
 
     public static void Close()
@@ -202,7 +203,8 @@ static class Pop
         var w = win; win = null; id = null; if (leave != null) { leave.Stop(); leave = null; }
         if (picked.Count > 0) { var all = picked.ToList(); picked.Clear(); Application.Current.Dispatcher.BeginInvoke((Action)(() => { foreach (var i in all) i.Do(); Shell.Refresh(); })); }
         if (w == null) return;
-        w.Close(); N.DwmFlush(); // so the next panel does not photograph this one
+        w.Close(); IntPtr back = From; From = IntPtr.Zero; if (back != IntPtr.Zero && N.Pid(N.GetForegroundWindow()) == Process.GetCurrentProcess().Id) N.SetForegroundWindow(back);
+        N.DwmFlush(); // so the next panel does not photograph this one
     }
 
     static bool Toggle(string newId) { bool same = id == newId; Close(); id = newId; return same; }
@@ -400,7 +402,7 @@ static class Bar
     public static FrameworkElement Build(double originX)
     {
         var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Dark ? .25 : .45, () => Look.Soft, s => new Point(0, 0)));
-        var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 8, 1) }; root.Children.Add(row);
+        var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 14, 1) }; root.Children.Add(row);
         root.MouseDown += (s, e) => Pop.Close();
         Func<UIElement, string, Dock, Action<double>, Button> add = (c, name, side, act) =>
         {
@@ -420,6 +422,9 @@ static class Bar
         add(clock, "Clock and notifications", Dock.Right, x => { Pop.Close(); N.Keys(0x5B, 0x4E); });
         add(Look.Glyph("\uE9E9", 14), "Control Centre", Dock.Right, x => Pop.Show("control" + originX, x - 200, Height + 3, false, Center.Body()));
         add(Look.Glyph("\uE721", 13), "Search", Dock.Right, x => Pop.Search());
+        // reaches into the corner of the screen, like the one at the end of the Windows taskbar
+        var desk = Look.B(new Border { Width = 1, Height = 14, Background = Look.Dim }, () => { Pop.Close(); N.Keys(0x5B, 0x44); }, "Show desktop");
+        desk.ToolTip = "Show desktop"; desk.Width = 12; desk.Padding = new Thickness(0); desk.HorizontalAlignment = HorizontalAlignment.Right; desk.HorizontalContentAlignment = HorizontalAlignment.Center; root.Children.Add(desk);
         Tick(null);
         return root;
     }
