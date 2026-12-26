@@ -104,6 +104,8 @@ static class Lights
 
     static void Event(IntPtr hook, int ev, IntPtr h, int obj, int child, int thread, int time)
     {
+        // the order of the windows changed. a window that pulls itself to the top covers its own circles, so put them back right away
+        if (ev == 0x8004 && obj == -4 && h == N.GetDesktopWindow()) { foreach (var x in all.Values.ToList()) x.Move(x.Area, true); return; }
         if (obj != 0 || child != 0) return; Light l;
         if (ev == 0x800B) { if (all.TryGetValue(h, out l)) Follow(l); return; } // moved or resized
         if (ev == 0x8001 || ev == 0x16 || ev == 0x8003) { if (all.TryGetValue(h, out l)) Drop(h); return; } // closed, minimized, hidden

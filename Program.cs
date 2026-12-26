@@ -27,6 +27,8 @@ static class Shell
     public static void Say(string s) { MessageBox.Show(s, "Mac Shell", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly); }
     public static bool Ask(string s) { return MessageBox.Show(s, "Mac Shell", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel, MessageBoxOptions.DefaultDesktopOnly) == MessageBoxResult.OK; }
 
+    // file names as arguments; a drive such as C:\ needs its last backslash doubled
+    public static string Quote(string[] files) { return string.Join(" ", files.Select(f => "\"" + f + (f.EndsWith("\\") ? "\\" : "") + "\"")); }
     public static void Run(string file, string args = "")
     {
         try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); }
@@ -405,6 +407,7 @@ static class Shell
         ok(Live.Same(new[] { 1, 2 }, new[] { 1, 2 }) && !Live.Same(new[] { 1, 2 }, new[] { 1, 3 }) && !Live.Same(new[] { 1 }, null) && !Live.Same(new[] { 1 }, new[] { 1, 2 }), "the glass notices changes behind it");
         var soft = Live.Soften(Enumerable.Range(0, 80 * 40).Select(i => i % 80 < 40 ? 0xC86432 : 0x0A141E).ToArray(), 80, 40, new Rect(5, 6, 80, 40)); ok(soft.W == 20 && soft.H == 10 && soft.Px[0] == 0xC86432 && soft.Px[199] == 0x0A141E && (soft.Px[9] >> 16) < 0xC8 && (soft.Px[9] >> 16) > 0x0A, "the live blur");
         ok(Enumerable.Range(1, 40).All(n => Dock2.Pitch(n) * n <= 50.001) && Dock2.Pitch(1) == Dock2.Pitch(7), "a dot for every window fits under its icon");
+        ok(Quote(new[] { "C:\\a b.osz", "D:\\" }) == "\"C:\\a b.osz\" \"D:\\\\\"", "files as arguments");
         ok(Stage.Next(0, 1, 3) == 1 && Stage.Next(2, 1, 3) == 0 && Stage.Next(0, -1, 3) == 2 && Stage.Next(-1, 1, 3) == 0 && Stage.Next(0, 1, 1) == 0 && Stage.Next(0, -7, 3) == 2, "the switcher goes round");
         Func<int, bool, bool> key = (vk, up) => Stage.Tapped(vk, up, false, false);
         ok(!key(0x5B, false) && key(0x5B, true) && !key(0x5B, true) && !key(0x5B, false) && !key(0x45, false) && !key(0x45, true) && !key(0x5B, true) && !Stage.Tapped(0x5B, false, false, true) && !key(0x5B, true) && !key(0x5C, false) && !Stage.Tapped(0x5C, false, true, false) && key(0x5C, true), "only a tap of the Windows key alone opens search");

@@ -167,6 +167,8 @@ static class N
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int v, int size);
     public static void KeepInPeek(IntPtr h) { int yes = 1; DwmSetWindowAttribute(h, 12, ref yes, 4); } // stays visible while other windows turn to glass
 
+    [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
+
     public static void Keys(params byte[] vk)
     {
         foreach (byte k in vk) keybd_event(k, 0, 0, IntPtr.Zero);

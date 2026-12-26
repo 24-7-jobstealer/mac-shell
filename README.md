@@ -24,6 +24,7 @@ The dock starts with the apps pinned to your Windows taskbar.
 | Show desktop | click the far right corner of the menu bar, again to go back |
 | Windows taskbar | hold the mouse at the bottom edge for 2.5 seconds |
 | Close an app | drag it from the dock onto the bin (nothing is deleted) |
+| Open a file in an app | drag it from File Explorer onto the app's dock icon (not for Microsoft Store apps) |
 | Pick one of several windows | rest the mouse on its dock icon; point at a preview to see that window in place. One dot per open window |
 | Close a window | the red cross on its preview, in Alt+Tab or above the dock |
 | Window buttons | green minimizes, yellow maximizes, red closes |

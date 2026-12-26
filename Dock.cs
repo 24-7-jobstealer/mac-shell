@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -39,6 +40,10 @@ class Dock2
         box.MouseDown += (s, e) => Pop.Close();
         box.PreviewMouseMove += (s, e) => { if (held == null || e.LeftButton != MouseButtonState.Pressed) return; Point p = e.GetPosition(Root); if (ghost == null) { if ((p - from).Length < 8) return; Lift(); } Canvas.SetLeft(ghost, p.X - Base / 2); Canvas.SetBottom(ghost, Math.Min(WinH - p.Y - Base / 2, WinH - Base) - raise); over = true; Hook(); };
         box.PreviewMouseLeftButtonUp += (s, e) => { if (ghost != null) { DockItem it = held; bool close = OnBin(e.GetPosition(Root)); Drop(); e.Handled = true; if (close) it.Wins.ForEach(w => Shell.Command(w.H, 0xF060)); } held = null; }; // asks the app to close, so it can still offer to save
+        box.AllowDrop = true; DragEventHandler carried = (s, e) => { DockItem it = At(e.GetPosition(Root).X); carry = Takes(it, e.Data); e.Effects = !carry ? DragDropEffects.None : (e.AllowedEffects & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : DragDropEffects.Link; e.Handled = true; over = true; mouse = e.GetPosition(Root).X; Hook(); };
+        box.DragEnter += carried; box.DragOver += carried; box.DragLeave += (s, e) => carry = false; // files from the Explorer: they open in the app they are dropped on
+        box.Drop += (s, e) => { DockItem it = At(e.GetPosition(Root).X); carried(s, e); bool ok = carry; carry = false; if (!ok) return; // answers copy, never move: a move would let the sender delete the files
+            var files = (string[])e.Data.GetData(DataFormats.FileDrop); Root.Dispatcher.BeginInvoke((Action)(() => { Shell.Run(it.App.Exe, Shell.Quote(files)); if (it.Wins.Count > 0) Shell.Raise(it.Wins[0].H); })); }; // later, so the Explorer is not kept waiting
         box.LostMouseCapture += (s, e) => { if (ghost != null && Mouse.Captured != box) Drop(); };
     }
 
@@ -58,6 +63,9 @@ class Dock2
         int w = (int)Look.W; var two = new int[w * 2]; for (int i = 0; i < two.Length; i++) two[i] = next[(int)((long)(i % w) * next.Length / w)];
         SetBehind(new Back { Px = two, W = w, H = 2, X = 0, Y = Look.H }); // the glass bends the same colours
     }
+
+    // shortcut: Store apps cannot be started with a file this way, so they refuse the drop; use IApplicationActivationManager if one is missed
+    bool carry; static bool Takes(DockItem it, IDataObject d) { return it != null && it.App != null && it.App.Exe.IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) < 0 && File.Exists(it.App.Exe) && d.GetDataPresent(DataFormats.FileDrop); }
 
     // ---- dragging a running app onto the bin closes it
     DockItem held; Point from; FrameworkElement ghost; public bool Dragging { get { return ghost != null; } }
@@ -100,7 +108,7 @@ class Dock2
             if (over) mouse = x;
         }
         if (!Step(dt)) { hooked = false; CompositionTarget.Rendering -= Frame; }
-        DockItem on = over && !Dragging ? At(mouse) : null; Peek.Watch(on, on == null ? 0 : raise + Below + Under + Base * on.S, raise);
+        DockItem on = over && !Dragging && !carry ? At(mouse) : null; Peek.Watch(on, on == null ? 0 : raise + Below + Under + Base * on.S, raise);
     }
 
     DockItem At(double x) { return Items.FirstOrDefault(i => !i.Line && x >= i.X && x < i.X + i.W); }
@@ -130,10 +138,10 @@ class Dock2
         double gw = Math.Round(x - start + 2 * Pad), gl = Math.Round(start - Pad);
         if (gw != glass.Width || gl != Canvas.GetLeft(glass) || !drawn) { drawn = true; Canvas.SetLeft(glass, gl); if (gw != glass.Width) glass.Width = gw; else glass.Redraw(); }
         DockItem at = over ? At(mouse) : null;
-        if (at == null || at.Dying || at.Wins.Count > 1 && !Dragging || Pop.IsOpen || Dragging && at.Key != "bin") tip.Visibility = Visibility.Collapsed;
+        if (at == null || at.Dying || at.Wins.Count > 1 && !Dragging && !carry || Pop.IsOpen || Dragging && at.Key != "bin") tip.Visibility = Visibility.Collapsed;
         else
         {
-            tipText.Text = Dragging ? "Close " + held.Name : at.Name; tip.Visibility = Visibility.Visible; tip.Measure(new Size(600, 60));
+            tipText.Text = Dragging ? "Close " + held.Name : carry ? "Open in " + at.Name : at.Name; tip.Visibility = Visibility.Visible; tip.Measure(new Size(600, 60));
             Canvas.SetLeft(tip, Math.Max(4, at.X + at.W / 2 - tip.DesiredSize.Width / 2)); Canvas.SetBottom(tip, Below + Under + Base * at.S + 10);
         }
         return busy;
