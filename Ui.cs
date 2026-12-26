@@ -1,0 +1,428 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+
+// The user's choices, one "name=yes/no" per line in options.txt.
+static class Opt
+{
+    static readonly string F = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "options.txt");
+    public static string All { get { return File.Exists(F) ? File.ReadAllText(F) : ""; } }
+    public static bool Get(string name, bool normal) { return Read(All, name, normal); }
+    public static bool Read(string all, string name, bool normal) { var l = all.Split('\n').Select(x => x.Trim()).LastOrDefault(x => x.StartsWith(name + "=")); return l == null ? normal : l.EndsWith("=yes"); }
+    public static void Set(string name, bool v) { File.WriteAllLines(F, All.Split('\n').Select(x => x.Trim()).Where(x => x != "" && !x.StartsWith(name + "=")).Concat(new[] { name + (v ? "=yes" : "=no") })); }
+}
+
+// Colours, glass and small building blocks shared by every surface.
+static class Look
+{
+    public static bool Dark;
+    public static double W, H; // main screen, in WPF units
+    public static BitmapSource Sharp, SoftImage; public static Back Soft, Clear; // the wallpaper, blurred for panels and nearly clear for the dock
+    public static bool DarkIcons;
+
+    static Style menuStyle, plainStyle, sliderStyle;
+    const string NS = "xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' ";
+    public static readonly FontFamily Icons = new FontFamily("Segoe Fluent Icons"), Text = new FontFamily("Segoe UI Variable Text, Segoe UI");
+
+    public static Brush C(string hex) { var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex); b.Freeze(); return b; }
+    public static Brush Fg { get { return C(Dark ? "#F5F5F7" : "#1D1D1F"); } }
+    public static Brush Dim { get { return C(Dark ? "#B4B4BA" : "#5C5C61"); } }
+    public static Brush Line { get { return C(Dark ? "#30FFFFFF" : "#22000000"); } }
+    public static Brush Chip { get { return C(Dark ? "#1FFFFFFF" : "#66FFFFFF"); } }
+
+    static string WallpaperFile { get { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper"); } }
+
+    static bool ReadDark()
+    {
+        object v = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1);
+        return v is int && (int)v == 0;
+    }
+
+    // changes when the theme, the wallpaper or the screens change
+    public static string Signature()
+    {
+        return ReadDark() + "|" + Opt.All + Taskbar.UserHides + "|" + (File.Exists(WallpaperFile) ? File.GetLastWriteTimeUtc(WallpaperFile).Ticks : 0) + "|" +
+            string.Join(";", System.Windows.Forms.Screen.AllScreens.Select(s => s.DeviceName + s.Bounds + s.Primary));
+    }
+
+    // shortcut: every screen gets the main wallpaper's blur, stretched to fill; read each screen's own wallpaper if they differ
+    public static void Load()
+    {
+        Dark = ReadDark(); DarkIcons = Opt.Get("dark icons", Dark); W = SystemParameters.PrimaryScreenWidth; H = SystemParameters.PrimaryScreenHeight;
+        Brush paper = C(Dark ? "#1C2748" : "#8FB8DE");
+        if (File.Exists(WallpaperFile))
+            try
+            {
+                var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad;
+                bi.StreamSource = new MemoryStream(File.ReadAllBytes(WallpaperFile)); bi.EndInit(); bi.Freeze();
+                paper = new ImageBrush(bi) { Stretch = Stretch.UniformToFill };
+            }
+            catch (NotSupportedException) { } catch (IOException) { }
+        Sharp = Paint(paper, W, H, 0, 0); SoftImage = Paint(paper, W, H, 18, 24); Soft = Back.From(SoftImage, 0, 0); Clear = Back.From(Paint(paper, W, H, 3, 6), 0, 0);
+        menuStyle = ButtonStyle("#2F6FE0", "White", 8, 1); plainStyle = ButtonStyle(Dark ? "#26FFFFFF" : "#1A000000", Fg.ToString(), 6, 1);
+        sliderStyle = (Style)XamlReader.Parse("<Style " + NS + "TargetType='Slider'><Setter Property='IsMoveToPointEnabled' Value='True'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Slider'><Grid Height='24' Background='Transparent'><Border Height='6' CornerRadius='3' Background='#40808080'/><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Command='Slider.DecreaseLarge' Focusable='False'><RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Height='6' CornerRadius='3' Background='#2F7CF6'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Ellipse Width='20' Height='20' Fill='White' Stroke='#40000000' StrokeThickness='.5'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate></Setter.Value></Setter></Style>");
+    }
+
+    public static BitmapSource Paint(Brush b, double w, double h, double blur, double grow)
+    {
+        var r = new Rectangle { Width = w + 2 * grow, Height = h + 2 * grow, Fill = b };
+        if (blur > 0) r.Effect = new BlurEffect { Radius = blur };
+        var c = new Canvas { Width = w, Height = h }; Canvas.SetLeft(r, -grow); Canvas.SetTop(r, -grow); c.Children.Add(r);
+        return Snap(c, w, h);
+    }
+
+    public static BitmapSource Snap(FrameworkElement e, double w, double h)
+    {
+        e.Measure(new Size(w, h)); e.Arrange(new Rect(0, 0, w, h)); e.UpdateLayout();
+        var t = new RenderTargetBitmap((int)w, (int)h, 96, 96, PixelFormats.Pbgra32); t.Render(e); t.Freeze();
+        return t;
+    }
+
+    static Style ButtonStyle(string hover, string hoverText, int radius, double scale)
+    {
+        return (Style)XamlReader.Parse("<Style " + NS + "TargetType='Button'><Setter Property='Foreground' Value='" + Fg + "'/><Setter Property='Background' Value='Transparent'/><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='HorizontalContentAlignment' Value='Left'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border x:Name='b' CornerRadius='" + radius + "' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}'><ContentPresenter VerticalAlignment='Center' HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}'/></Border><ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Background' Value='" + hover + "'/><Setter Property='Foreground' Value='" + hoverText + "'/></Trigger><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='b' Property='Background' Value='" + hover + "'/><Setter Property='Foreground' Value='" + hoverText + "'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>");
+    }
+
+    // a glass surface; `at` says where on the screen it sits, given its size
+    public static Glass Glass(double radius, double tint, Func<Back> behind, Func<Size, Point> at)
+    {
+        return new Glass { Radius = radius, Behind = behind, At = at, Tint = Dark ? Color.FromRgb(30, 30, 36) : Color.FromRgb(250, 250, 252), TintA = tint };
+    }
+    public static Brush Rim(double strength)
+    {
+        Func<double, Color> w = a => Color.FromArgb((byte)(a * strength * 255), 255, 255, 255);
+        return new LinearGradientBrush(new GradientStopCollection { new GradientStop(w(.75), 0), new GradientStop(w(.08), .45), new GradientStop(w(.05), .6), new GradientStop(w(.4), 1) }, new Point(.2, 0), new Point(.8, 1));
+    }
+    public static Border ChipBox(double radius, UIElement child, Thickness pad) { return new Border { CornerRadius = new CornerRadius(radius), Background = Chip, BorderBrush = Rim(.6), BorderThickness = new Thickness(1), Padding = pad, Child = child }; }
+
+    public static TextBlock T(string s, double size, Brush b = null, bool bold = false)
+    {
+        var t = new TextBlock { Text = s, FontSize = size, FontFamily = Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        if (b != null) t.Foreground = b;
+        if (bold) t.FontWeight = FontWeights.SemiBold;
+        return t;
+    }
+    public static TextBlock Glyph(string s, double size) { return new TextBlock { Text = s, FontSize = size, FontFamily = Icons, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center }; }
+
+    public static Button B(object content, Action act, string name, bool menu = false)
+    {
+        var b = new Button { Content = content, Style = menu ? menuStyle : plainStyle, Padding = new Thickness(9, 3, 9, 3) };
+        AutomationProperties.SetName(b, name); b.Click += (s, e) => act();
+        return b;
+    }
+    public static Slider Sl(double v, Action<double> set, string name)
+    {
+        var s = new Slider { Style = sliderStyle, Minimum = 0, Maximum = 1, Value = v, LargeChange = .1, SmallChange = .02 };
+        AutomationProperties.SetName(s, name); s.ValueChanged += (o, e) => set(e.NewValue);
+        return s;
+    }
+
+    static Brush Plate(bool dark) { return dark ? new LinearGradientBrush(Color.FromRgb(66, 67, 76), Color.FromRgb(24, 24, 29), 90) : new LinearGradientBrush(Colors.White, Color.FromRgb(226, 226, 232), 90); }
+
+    // every app icon on the same rounded tile
+    public static FrameworkElement Tile(string parsingName, string name)
+    {
+        var g = new Grid { Width = 100, Height = 100 };
+        var tile = new Border { CornerRadius = new CornerRadius(23), Background = Plate(DarkIcons) };
+        var rim = new Border { CornerRadius = new CornerRadius(23), BorderThickness = new Thickness(2), BorderBrush = Rim(DarkIcons ? .75 : .9) };
+        var letter = T(name == "" ? "" : name.Substring(0, 1).ToUpper(), 48, C("#8A8A92")); letter.HorizontalAlignment = HorizontalAlignment.Center;
+        g.Children.Add(tile); g.Children.Add(letter); g.Children.Add(rim);
+        Apps.GetIcon(parsingName, ic =>
+        {
+            if (ic.Src == null) return;
+            g.Children.Remove(letter);
+            if (ic.Full)
+            {
+                tile.Background = new ImageBrush(ic.Src);
+                if (DarkIcons) tile.Child = new Border { CornerRadius = new CornerRadius(23), Background = new LinearGradientBrush(Color.FromArgb(50, 0, 0, 0), Color.FromArgb(130, 0, 0, 0), 90) };
+                return;
+            }
+            if (ic.Light) tile.Background = Plate(true);
+            var im = new Image { Source = DarkIcons ? ic.Flipped ?? ic.Src : ic.Src, Width = 72, Height = 72 }; RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality);
+            g.Children.Insert(1, im);
+        });
+        return new Viewbox { Child = g };
+    }
+    // a file's own icon, without a tile
+    public static FrameworkElement FileIcon(string path)
+    {
+        var im = new Image(); RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality);
+        Apps.GetIcon(path, ic => im.Source = ic.Src); return im;
+    }
+    public static FrameworkElement GlyphTile(string glyph, string top, string bottom)
+    {
+        var g = new Grid { Width = 100, Height = 100 };
+        g.Children.Add(new Border { CornerRadius = new CornerRadius(23), Background = new LinearGradientBrush((Color)ColorConverter.ConvertFromString(top), (Color)ColorConverter.ConvertFromString(bottom), 90), BorderBrush = Rim(.8), BorderThickness = new Thickness(2) });
+        var t = Glyph(glyph, 54); t.Foreground = Brushes.White; g.Children.Add(t);
+        return new Viewbox { Child = g };
+    }
+    public static DropShadowEffect Shadow(double r, double o) { return new DropShadowEffect { BlurRadius = r, ShadowDepth = r / 5, Direction = 270, Opacity = o }; }
+}
+
+// A borderless window that never takes focus: the bar and the dock.
+class Overlay : Window
+{
+    public IntPtr H; public readonly TranslateTransform Slide = new TranslateTransform(); public bool Away; public DateTime? Since; // for the menu bar's auto-hide
+    public Overlay(FrameworkElement content, double x, double y, double w, double h, string title)
+    {
+        WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
+        ShowInTaskbar = false; ShowActivated = false; Topmost = true; Title = title;
+        Left = x; Top = y; Width = w; Height = h; Content = content;
+        SourceInitialized += (s, e) => { H = new WindowInteropHelper(this).Handle; N.SetWindowLong(H, -20, N.GetWindowLong(H, -20) | 0x08000080); };
+    }
+}
+
+class Item { public string Text, Key; public Action Do; public bool On, Switch; } // Switch: ticks in place, and takes effect once the pointer leaves the menu
+
+// Menus, Control Centre and search all open through here, one at a time.
+static class Pop
+{
+    static Window win; static string id; static readonly List<Item> picked = new List<Item>(); static System.Windows.Threading.DispatcherTimer leave;
+    public static bool IsOpen { get { return win != null; } }
+
+    public static void Close()
+    {
+        var w = win; win = null; id = null; if (leave != null) { leave.Stop(); leave = null; }
+        if (picked.Count > 0) { var all = picked.ToList(); picked.Clear(); Application.Current.Dispatcher.BeginInvoke((Action)(() => { foreach (var i in all) i.Do(); Shell.Refresh(); })); }
+        if (w == null) return;
+        w.Close(); N.DwmFlush(); // so the next panel does not photograph this one
+    }
+
+    static bool Toggle(string newId) { bool same = id == newId; Close(); id = newId; return same; }
+
+    static void Open(FrameworkElement body, double x, double y, double w, double h, string title, UIElement focus)
+    {
+        var p = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, Topmost = true, Title = title, Left = x, Top = y, Content = body };
+        if (w > 0) { p.Width = w; p.Height = h; } else p.SizeToContent = SizeToContent.WidthAndHeight;
+        win = p;
+        p.Deactivated += (s, e) => { if (win == p) Close(); };
+        p.Closing += (s, e) => { if (win == p) win = null; }; // closed from outside, as when the app quits
+        p.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { e.Handled = true; picked.Clear(); Close(); } };
+        p.Show();
+        N.SetForegroundWindow(new WindowInteropHelper(p).Handle); p.Activate();
+        if (focus != null) focus.Focus();
+        body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110)));
+    }
+
+    // a panel with a shadow
+    public static Grid Panel(FrameworkElement inner, double radius, Back behind, Func<Size, Point> at)
+    {
+        var root = new Grid { Margin = new Thickness(16) };
+        root.Children.Add(new Border { CornerRadius = new CornerRadius(radius), Background = Brushes.Black, Margin = new Thickness(1), Effect = Look.Shadow(16, .35) });
+        root.Children.Add(Look.Glass(radius, Look.Dark ? .5 : .6, () => behind, at)); root.Children.Add(inner);
+        return root;
+    }
+    static Back Photo(double x, double y, double w, double h) { return Back.Screen(new Rect(x - 30, y - 30, w + 60, h + 60), 14) ?? Look.Soft; }
+
+    // a second click takes the pick back. Closes the menu when the pointer has been away for a moment
+    static void Pick(Item i, TextBlock mark)
+    {
+        if (!picked.Remove(i)) picked.Add(i);
+        mark.Text = i.On != picked.Contains(i) ? "\uE73E" : ""; if (leave != null || win == null) return;
+        var w = win; int away = 0; leave = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        leave.Tick += (s, e) =>
+        {
+            POINT p; N.GetCursorPos(out p); var at = new Point(p.X / Shell.Scale, p.Y / Shell.Scale);
+            away = new Rect(w.Left + 16, w.Top + 16, w.ActualWidth - 32, w.ActualHeight - 32).Contains(at) ? 0 : away + 1; if (away >= 3) Close();
+        };
+        leave.Start();
+    }
+
+    public static FrameworkElement MenuBody(IEnumerable<Item> items)
+    {
+        var s = new StackPanel { Margin = new Thickness(5), MinWidth = 200, MaxWidth = 420 };
+        KeyboardNavigation.SetDirectionalNavigation(s, KeyboardNavigationMode.Cycle);
+        foreach (Item it in items)
+        {
+            if (it == null) { s.Children.Add(new Border { Height = 1, Background = Look.Line, Margin = new Thickness(9, 4, 9, 4) }); continue; }
+            var row = new DockPanel(); Item i = it;
+            var mark = Look.Glyph(i.On ? "\uE73E" : "", 10); mark.Width = 16; mark.HorizontalAlignment = HorizontalAlignment.Left; row.Children.Add(mark);
+            if (i.Key != null) { var k = Look.T(i.Key, 12); k.Opacity = .6; k.Margin = new Thickness(24, 0, 0, 0); DockPanel.SetDock(k, Dock.Right); row.Children.Add(k); }
+            row.Children.Add(Look.T(i.Text, 13));
+            var b = Look.B(row, () => { if (i.Switch) Pick(i, mark); else { Close(); i.Do(); } }, i.Text, true); b.HorizontalContentAlignment = HorizontalAlignment.Stretch; b.Padding = new Thickness(4, 3, 10, 4);
+            s.Children.Add(b);
+        }
+        return s;
+    }
+
+    // x, y: the corner next to the thing that was clicked
+    public static void Menu(string newId, double x, double y, bool above, IEnumerable<Item> items) { Show(newId, x, y, above, MenuBody(items)); }
+
+    public static void Show(string newId, double x, double y, bool above, FrameworkElement body)
+    {
+        if (Toggle(newId)) { id = null; return; }
+        double right = SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth;
+        foreach (var s in Shell.Screens()) if (x >= s.Left && x < s.Right) right = s.Right;
+        body.Measure(new Size(1000, 1000)); Size z = body.DesiredSize;
+        x = Math.Min(x, right - z.Width - 8); if (above) y -= z.Height;
+        Open(Panel(body, newId.StartsWith("control") ? 26 : 14, newId.StartsWith("control") ? Photo(x, y, z.Width, Math.Min(820, Look.H - y - 30)) : Photo(x, y, z.Width, z.Height), n => new Point(x, y)), x - 16, y - 16, 0, 0, "Menu", null);
+    }
+
+    static TextBox Input(double size, string name)
+    {
+        var t = new TextBox { FontSize = size, FontFamily = Look.Text, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Look.Fg, CaretBrush = Look.Fg, VerticalContentAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(t, name);
+        return t;
+    }
+
+    class Hit { public FrameworkElement Icon; public string Text, Kind; public Action Go; }
+
+    // `now`: wait for the file results instead of adding them when they arrive
+    public static FrameworkElement SearchBody(string start, bool now, out TextBox box)
+    {
+        var list = new StackPanel { Margin = new Thickness(10, 0, 10, 10) }; TextBox input = box = Input(24, "Search");
+        var hint = Look.T("Search", 24, Look.Dim); hint.IsHitTestVisible = false; hint.Margin = new Thickness(4, 0, 0, 0);
+        int sel = 0; var hits = new List<Hit>();
+        Action paint = () => { for (int i = 0; i < list.Children.Count; i++) ((Button)list.Children[i]).Background = i == sel ? Look.C("#2F6FE0") : Brushes.Transparent; };
+        Action<int, Hit> put = (at, h) =>
+        {
+            h.Icon.Width = h.Icon.Height = 32; h.Icon.Margin = new Thickness(0, 0, 12, 0);
+            var kind = Look.T(h.Kind, 12); kind.Opacity = .65; kind.MaxWidth = 260; kind.Margin = new Thickness(16, 0, 4, 0); DockPanel.SetDock(kind, Dock.Right);
+            var row = new DockPanel(); row.Children.Add(kind); row.Children.Add(h.Icon); row.Children.Add(Look.T(h.Text, 15));
+            var b = Look.B(row, () => { Close(); h.Go(); }, h.Text + ", " + h.Kind); b.HorizontalContentAlignment = HorizontalAlignment.Stretch; b.Padding = new Thickness(10, 6, 10, 6); b.Focusable = false;
+            hits.Insert(at, h); list.Children.Insert(at, b);
+        };
+        Action<List<string>> addFiles = files =>
+        {
+            int at = hits.Count - 2; if (sel >= at && at > 0) sel += files.Count; // the last two rows stay last
+            foreach (string f in files) { string p = f; put(at++, new Hit { Icon = Look.FileIcon(p), Text = System.IO.Path.GetFileName(p.TrimEnd('\\')), Kind = System.IO.Path.GetDirectoryName(p) ?? "", Go = () => Shell.Run(p) }); }
+            paint();
+        };
+        Action fill = () =>
+        {
+            list.Children.Clear(); hits.Clear(); sel = 0; string q = input.Text.Trim();
+            hint.Visibility = input.Text == "" ? Visibility.Visible : Visibility.Collapsed;
+            if (q == "") return;
+            string sum = Finder.Sum(q);
+            if (sum != null) put(hits.Count, new Hit { Icon = Look.GlyphTile("\uE8EF", "#FFB340", "#F08A00"), Text = q + " = " + sum, Kind = "Calculator, Enter copies it", Go = () => Clipboard.SetDataObject(sum, true) });
+            if (Finder.IsType(q)) { bool usual = true; foreach (App a in Finder.OpensWith(q)) { App app = a; put(hits.Count, new Hit { Icon = Look.Tile(app.Launch, app.Name), Text = app.Name, Kind = (usual ? "Opens " : "Can open ") + q.ToLowerInvariant() + " files", Go = app.Start }); usual = false; } }
+            var apps = Apps.Search(Apps.All, q).Take(6).ToList();
+            foreach (App a in apps) { App app = a; put(hits.Count, new Hit { Icon = Look.Tile(app.Launch, app.Name), Text = app.Name, Kind = "Application", Go = app.Start }); }
+            foreach (Item t in Shell.ToolsMenu().Where(t => t != null && Apps.Score(t.Text, q) > 1 && !apps.Any(a => a.Name.Equals(t.Text, StringComparison.OrdinalIgnoreCase))).Take(3)) put(hits.Count, new Hit { Icon = Look.GlyphTile("\uE90F", "#8E939E", "#5F6470"), Text = t.Text, Kind = "Windows Tool", Go = t.Do });
+            put(hits.Count, new Hit { Icon = Look.GlyphTile("\uE8B7", "#4AA8FF", "#1C6FE0"), Text = "Show all files matching \u201C" + q + "\u201D", Kind = "File Explorer", Go = () => Shell.Run("search-ms:query=" + Uri.EscapeDataString(q)) });
+            put(hits.Count, new Hit { Icon = Look.GlyphTile("\uE774", "#5AD1A0", "#1E9E75"), Text = "Search the web for \u201C" + q + "\u201D", Kind = "Browser", Go = () => Shell.Run("https://www.google.com/search?q=" + Uri.EscapeDataString(q)) });
+            paint();
+            if (sum != null) return;
+            if (now) { addFiles(Finder.Files(q)); return; }
+            var ui = input.Dispatcher;
+            System.Threading.Tasks.Task.Delay(150).ContinueWith(x =>
+            {
+                if (!(bool)ui.Invoke((Func<bool>)(() => input.Text.Trim() == q && input.IsVisible))) return; // still typing
+                List<string> files; try { files = Finder.Files(q); } catch (System.Data.Common.DbException) { return; } catch (InvalidOperationException) { return; } // the Windows index is off
+                ui.BeginInvoke((Action)(() => { if (input.Text.Trim() == q && input.IsVisible) addFiles(files); }));
+            });
+        };
+        input.TextChanged += (s, e) => fill();
+        input.PreviewKeyDown += (s, e) =>
+        {
+            if (hits.Count == 0) return;
+            if (e.Key == Key.Down || e.Key == Key.Up) { sel = (sel + (e.Key == Key.Down ? 1 : hits.Count - 1)) % hits.Count; paint(); e.Handled = true; }
+            if (e.Key == Key.Enter) { var go = hits[sel].Go; Close(); go(); e.Handled = true; }
+        };
+        var top = new Grid { Height = 60, Margin = new Thickness(20, 0, 20, 0) };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) }); top.ColumnDefinitions.Add(new ColumnDefinition());
+        var g = Look.Glyph("\uE721", 20); g.Foreground = Look.Dim; g.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(hint, 1); Grid.SetColumn(input, 1); top.Children.Add(g); top.Children.Add(hint); top.Children.Add(input);
+        var body = new StackPanel { Width = SearchW }; body.Children.Add(top); body.Children.Add(list);
+        input.Text = start;
+        return body;
+    }
+    public const double SearchW = 680;
+
+    public static void Search()
+    {
+        if (Toggle("search")) { id = null; return; }
+        TextBox t; var body = SearchBody("", false, out t); double x = (Look.W - SearchW) / 2, y = Look.H * .2;
+        Open(Panel(body, 28, Photo(x, y, SearchW, Math.Min(760, Look.H - y - 30)), n => new Point(x, y)), x - 16, y - 16, 0, 0, "Search", t);
+        Apps.Reload();
+    }
+
+    public static FrameworkElement LauncherBody(out TextBox box)
+    {
+        TextBox input = box = Input(15, "Search apps"); input.Foreground = input.CaretBrush = Brushes.White;
+        var tiles = Apps.All.Select(a =>
+        {
+            var pic = Look.Tile(a.Launch, a.Name); pic.Width = pic.Height = 76;
+            var label = Look.T(a.Name, 13, Brushes.White); label.HorizontalAlignment = HorizontalAlignment.Center; label.MaxWidth = 130; label.Margin = new Thickness(0, 8, 0, 0);
+            var s = new StackPanel(); s.Children.Add(pic); s.Children.Add(label);
+            var b = Look.B(s, () => { Close(); a.Start(); }, a.Name); b.Width = 152; b.Margin = new Thickness(8); b.Padding = new Thickness(6, 12, 6, 10); b.HorizontalContentAlignment = HorizontalAlignment.Center; b.ToolTip = a.Name;
+            return new { a, b };
+        }).ToList();
+        var wrap = new WrapPanel { Width = 168 * 7, HorizontalAlignment = HorizontalAlignment.Center };
+        foreach (var t in tiles) wrap.Children.Add(t.b);
+        input.TextChanged += (s, e) => { foreach (var t in tiles) t.b.Visibility = input.Text.Trim() == "" || Apps.Score(t.a.Name, input.Text.Trim()) > 0 ? Visibility.Visible : Visibility.Collapsed; };
+        input.KeyDown += (s, e) => { if (e.Key != Key.Enter) return; var f = Apps.Search(Apps.All, input.Text).FirstOrDefault(); if (f != null) { Close(); f.Start(); } };
+        var hint = Look.T("Search apps", 15, Look.C("#B0FFFFFF")); hint.IsHitTestVisible = false; hint.Margin = new Thickness(3, 0, 0, 0); input.TextChanged += (s, e) => hint.Visibility = input.Text == "" ? Visibility.Visible : Visibility.Collapsed;
+        var g = Look.Glyph("\uE721", 13); g.Foreground = Brushes.White; g.Margin = new Thickness(0, 0, 8, 0);
+        var both = new Grid(); both.Children.Add(hint); both.Children.Add(input); var fg = new DockPanel(); fg.Children.Add(g); fg.Children.Add(both);
+        var field = new Border { Width = 300, Height = 36, CornerRadius = new CornerRadius(18), Background = Look.C("#26FFFFFF"), BorderBrush = Look.Rim(.8), BorderThickness = new Thickness(1), Padding = new Thickness(13, 0, 13, 0), Margin = new Thickness(0, 60, 0, 30), Child = fg };
+        field.MouseLeftButtonUp += (s, e) => e.Handled = true;
+        var root = new Grid { Background = new ImageBrush(Look.SoftImage) }; root.Children.Add(new Border { Background = Look.C("#70101014") });
+        var col = new DockPanel(); DockPanel.SetDock(field, Dock.Top); col.Children.Add(field);
+        col.Children.Add(new ScrollViewer { Content = wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false }); root.Children.Add(col);
+        root.MouseLeftButtonUp += (s, e) => Close(); // a click between the icons, like on a Mac
+        return root;
+    }
+
+    public static void Launcher()
+    {
+        if (Toggle("launcher")) { id = null; return; }
+        TextBox t; var body = LauncherBody(out t); Open(body, 0, 0, Look.W, Look.H, "Launcher", t); Apps.Reload();
+    }
+}
+
+static class Bar
+{
+    public const double Height = 28;
+    const string AppleShape = "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701";
+
+    public static readonly List<TextBlock> Names = new List<TextBlock>(), Clocks = new List<TextBlock>();
+
+    // originX: this screen's left edge
+    public static FrameworkElement Build(double originX)
+    {
+        var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Dark ? .25 : .45, () => Look.Soft, s => new Point(0, 0)));
+        var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 8, 1) }; root.Children.Add(row);
+        root.MouseDown += (s, e) => Pop.Close();
+        Func<UIElement, string, Dock, Action<double>, Button> add = (c, name, side, act) =>
+        {
+            Button b = null;
+            b = Look.B(c, () => act(originX + b.TranslatePoint(new Point(0, 0), root).X), name);
+            DockPanel.SetDock(b, side); row.Children.Add(b); return b;
+        };
+        Action<string, string, Func<IEnumerable<Item>>> menu = (text, id, items) => add(Look.T(text, 13), text, Dock.Left, x => Pop.Menu(id + originX, x, Height + 3, false, items()));
+
+        var apple = new System.Windows.Shapes.Path { Data = Geometry.Parse(AppleShape), Fill = Look.Fg, Stretch = Stretch.Uniform, Width = 15, Height = 16 };
+        add(apple, "System menu", Dock.Left, x => Pop.Menu("apple" + originX, x, Height + 3, false, Shell.SystemMenu()));
+        var app = Look.T("Desktop", 13, null, true); app.MaxWidth = 320; Names.Add(app);
+        add(app, "App menu", Dock.Left, x => Pop.Menu("app" + originX, x, Height + 3, false, Shell.AppMenu()));
+        menu("Go", "go", Shell.GoMenu); menu("Window", "window", Shell.WindowMenu); menu("Windows Tools", "tools", Shell.ToolsMenu);
+
+        var clock = Look.T("", 13); Clocks.Add(clock);
+        add(clock, "Clock and notifications", Dock.Right, x => { Pop.Close(); N.Keys(0x5B, 0x4E); });
+        add(Look.Glyph("\uE9E9", 14), "Control Centre", Dock.Right, x => Pop.Show("control" + originX, x - 200, Height + 3, false, Center.Body()));
+        add(Look.Glyph("\uE721", 13), "Search", Dock.Right, x => Pop.Search());
+        Tick(null);
+        return root;
+    }
+
+    public static void Tick(string name)
+    {
+        string now = DateTime.Now.ToString("ddd d MMM  HH:mm");
+        foreach (var c in Clocks) if (c.Text != now) c.Text = now;
+        if (name != null) foreach (var n in Names) if (n.Text != name) n.Text = name;
+    }
+}

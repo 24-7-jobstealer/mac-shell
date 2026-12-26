@@ -1,0 +1,7 @@
+*.exe
+*.zip
+# written by the app, different on every PC
+dock.txt
+options.txt
+taskbar-state.txt
+error.log
