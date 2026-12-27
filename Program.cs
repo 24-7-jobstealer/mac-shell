@@ -16,7 +16,7 @@ using System.Windows.Threading;
 
 static class Shell
 {
-    public const string Version = "2.0", Name = "MacShell"; static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
+    public const string Version = "2.1", Name = "MacShell"; static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
     static readonly List<Overlay> bars = new List<Overlay>();
     static Overlay dockWin; static Dock2 dock;
     static List<Win> wins = new List<Win>();
@@ -83,7 +83,7 @@ static class Shell
         dockWin = new Overlay(new Grid(), 0, Look.H - Dock2.WinH, Look.W, Dock2.WinH, "Dock"); dockWin.Show();
         FillBars(); FillDock(wins.Count + Apps.Pins.Count); Reserve();
         IntPtr h = bars[0].H; HwndSource.FromHwnd(h).AddHook(Hotkeys);
-        N.RegisterHotKey(h, 1, 3, 0x51); if (!N.RegisterHotKey(h, 2, 9, 0x20)) Log(new Exception("Win+Alt+Space is taken by another app, so search only opens with a click")); Stage.Listen(h); Banner.Listen(); // Ctrl+Alt+Q, Win+Alt+Space (Claude uses Ctrl+Alt+Space)
+        N.RegisterHotKey(h, 1, 3, 0x51); if (!N.RegisterHotKey(h, 2, 9, 0x20)) Log(new Exception("Win+Alt+Space is taken by another app, so search only opens with a click")); Stage.Listen(h); Banner.Listen(); Island.Listen(); // Ctrl+Alt+Q, Win+Alt+Space (Claude uses Ctrl+Alt+Space)
         tick = 0; Tick();
     }
     // what everything on the screen was last drawn from
@@ -111,6 +111,7 @@ static class Shell
     static void Reserve()
     {
         foreach (var b in bars) Reserve(b, HideBar ? 0 : Bar.Height); Reserve(dockWin, Taskbar.UserHides || under ? 0 : Dock2.Strip); // a dock that stays gets its own space, so windows end above it, unless they may go under
+        Island.Raise(); // the bar was put on top again
     }
     static void Reserve(Overlay b, double size)
     {
@@ -142,12 +143,13 @@ static class Shell
         tray.MouseUp += (s, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) show.Invoke(tray, null); }; // left click opens it too
     }
 
-    static bool HideBar { get { return Opt.Get("hide menu bar", false); } }
+    public static Rect DockNow { get { return dock == null || dock.Hidden || !dockWin.IsVisible ? Rect.Empty : dock.Area; } }
+    public static bool HideBar { get { return Opt.Get("hide menu bar", false); } }
     public static bool MacButtons; static bool under;
     public static void Flip(string name, bool now) { Opt.Set(name, !now); Refresh(); }
-    static IEnumerable<Item> Switches()
+    static IEnumerable<Item> Switches() // in the tray menu
     {
-        bool hides = Taskbar.UserHides, goes = Opt.Get("windows under dock", false); // read now, so ticking both in one go works in any order
+        bool hides = Taskbar.UserHides, goes = Opt.Get("windows under dock", false);
         return new[] {
             new Item { Text = "Automatically Hide Dock", On = hides, Do = () => Opt.Set("hide dock", !hides) },
             new Item { Text = "Let Windows Go Under Dock", On = goes, Do = () => { Opt.Set("windows under dock", !goes); if (!goes) Opt.Set("hide dock", false); } }, // means a dock that stays
@@ -157,7 +159,7 @@ static class Shell
             new Item { Text = "Mac Notification Pop-ups", On = Opt.Get("mac popups", true), Do = () => Opt.Set("mac popups", !Opt.Get("mac popups", true)) },
             new Item { Text = "Windows Key Opens Search", On = Opt.Get("windows key search", true), Do = () => Opt.Set("windows key search", !Opt.Get("windows key search", true)) },
             new Item { Text = "Dark Icons", On = Look.DarkIcons, Do = () => Opt.Put("icon style", Look.DarkIcons ? "default" : "dark") },
-            new Item { Text = "Start with Windows", On = AutoStart, Do = () => AutoStart = !AutoStart } }.Select(i => { i.Switch = true; return i; }).ToList();
+            new Item { Text = "Start with Windows", On = AutoStart, Do = () => AutoStart = !AutoStart } };
     }
 
     public static void Refresh()
@@ -172,7 +174,7 @@ static class Shell
         if (all) { Pop.Close(); Look.Load(); Settings.Redraw(); }
         if (all || t0 != tops) FillBars(); if (all || d0 != docks) FillDock(dock.Items.Count);
         bool circles = Lights.Changed(); if (all || buttons != MacButtons || circles) Lights.Clear(); if (circles && !all) Settings.Redraw();
-        Stage.Listen(bars[0].H); Banner.Listen(); ReserveSoon(); Tidy(); tick = 0;
+        Stage.Listen(bars[0].H); Banner.Listen(); Island.Listen(); ReserveSoon(); Tidy(); tick = 0;
     }
     // pictures live outside what .NET counts, so after many redraws it would let hundreds of megabytes lie around. Once nothing has changed for two seconds
     static DispatcherTimer tidy;
@@ -219,7 +221,7 @@ static class Shell
         foreach (Rect s in Screens())
         {
             bool full = Active != IntPtr.Zero && !N.IsIconic(Active) && Covers(a, s) && !(N.IsZoomed(Active) && (N.GetWindowLong(Active, -16) & 0xC00000) == 0xC00000); // maximized is not fullscreen
-            if (i < bars.Count) { MenuBar(bars[i], s, m); Visible(bars[i++], !full); }
+            if (i < bars.Count) { MenuBar(bars[i], s, m); Visible(bars[i++], !full); } if (Island.On(s)) Visible(Island.Me.Win, !full && Island.Me.Here); Island.Fit();
             if (s.X == 0 && s.Y == 0) gameOnMain = full; if (full && s.Contains(m)) full0 = true;
             edge |= !full && m.X >= s.Left && m.X < s.Right && m.Y >= s.Bottom - 2 && m.Y <= s.Bottom;
         }
@@ -338,7 +340,7 @@ static class Shell
             I("Restart\u2026", () => { if (Ask("Restart the PC now? Apps will ask you to save.")) Run("shutdown.exe", "/r /t 0"); }),
             I("Shut Down\u2026", () => { if (Ask("Shut down the PC now? Apps will ask you to save.")) Run("shutdown.exe", "/s /t 0"); }), null,
             I("Lock Screen", () => N.LockWorkStation(), "Win+L"),
-            I("Log Out\u2026", () => { if (Ask("Log out now? Apps will ask you to save.")) N.ExitWindowsEx(0, 0); }), null }.Concat(Switches()).Concat(new[] { null, I("Quit and Return to Windows", Quit, "Ctrl+Alt+Q") });
+            I("Log Out\u2026", () => { if (Ask("Log out now? Apps will ask you to save.")) N.ExitWindowsEx(0, 0); }), null, I("Quit and Return to Windows", Quit, "Ctrl+Alt+Q") };
     }
 
     public static IEnumerable<Item> AppMenu(Rect s)
@@ -397,6 +399,7 @@ static class Shell
     }
     static void Move(int from, int to) { App a = Apps.Pins[from]; Apps.Pins.RemoveAt(from); Apps.Pins.Insert(to, a); Pinned(); }
     public static void Arrange() { dock.Update(wins); }
+    public static void Keep(App a, bool keep) { App had = Apps.Pin(a); if (keep == (had != null)) return; if (keep) Apps.Pins.Add(a); else Apps.Pins.Remove(had); Pinned(); }
     static void Pinned() { Apps.SavePins(); dock.Update(wins); }
 
     public static void Leave() { Quit(); }
@@ -495,6 +498,22 @@ static class Shell
         var noon = new DateTime(2026, 12, 27, 12, 0, 0); ok(Notices.Ago(noon.AddSeconds(-20), noon) == "now" && Notices.Ago(noon.AddMinutes(-38), noon) == "38m ago" && Notices.Ago(noon.AddHours(-3), noon) == "3h ago" && Notices.Ago(noon.AddHours(-13), noon) == "Yesterday", "the age of a notification");
         ok(Notices.Lead(noon, DayOfWeek.Monday) == 1 && Notices.Lead(noon, DayOfWeek.Sunday) == 2 && Notices.Lead(new DateTime(2026, 2, 1), DayOfWeek.Sunday) == 0, "the calendar's first week");
         var abc = new List<string> { "a", "b", "c" }; ok(string.Concat(Dock2.Sorted(abc, "a", 2)) == "bca" && string.Concat(Dock2.Sorted(abc, "c", 0)) == "cab" && string.Concat(Dock2.Sorted(abc, "d", 1)) == "adbc" && Dock2.Sorted(abc, "a", -1) == abc, "dragging sorts the dock");
+        Func<bool, bool, uint, int, uint, string> bat = (plug, ch, left, rate, sec) => { var s = Battery.Make(plug, ch, 50000, left, rate, sec); return Battery.Short(s) + "|" + Battery.Says(s); }; string dot = " \u00B7 ";
+        ok(bat(false, false, 42000, -13000, 11460) == "84%" + dot + "3h 10m left|About 3 h 10 min left" && bat(false, false, 25000, -25000, uint.MaxValue) == "50%" + dot + "1h left|About 1 h left" && bat(true, true, 25000, 30000, uint.MaxValue) == "50%" + dot + "50m to full|Charging, full in about 50 min" && bat(false, false, 9000, int.MinValue, uint.MaxValue) == "18%|On battery, working out the time left" && bat(true, true, 25000, int.MinValue, uint.MaxValue) == "50%|Charging" && bat(true, false, 40000, 0, uint.MaxValue) == "80%|Plugged in, not charging" && bat(true, false, 50000, 0, uint.MaxValue) == "100%|Fully charged" && bat(false, false, 42000, -3, uint.MaxValue).StartsWith("84%|") && bat(false, false, 99999, -50000, uint.MaxValue).StartsWith("100%") && Battery.Make(false, false, 0, 0, 0, 0) == null && Battery.Span(118, "h", "m") == "2h", "battery");
+        ok(!Battery.Shown(null) && !Battery.Shown(Battery.Make(true, false, 50000, 50000, 0, 0)) && !Battery.Shown(Battery.Make(true, true, 50000, 50000, 5, 0)) && Battery.Shown(Battery.Make(false, false, 50000, 50000, -5, 0)) && Battery.Shown(Battery.Make(true, true, 50000, 49000, 5, 0)), "battery hides when full and plugged in");
+        Size sm = new Size(100, 100), wd = new Size(200, 60); var fl = Flow.Slots(new[] { sm, sm, wd, sm, wd }, 200);
+        ok(fl[1] == new Rect(100, 0, 100, 100) && fl[2].Y == 100 && fl[3].TopLeft == new Point(0, 160) && fl[4].Y == 260, "widget rows"); var rest0 = new List<Size> { sm, wd, wd };
+        ok(Flow.Best(rest0, sm, new Point(90, 5), 200) == 1 && Flow.Best(rest0, sm, new Point(5, 5), 200) == 0 && Flow.Best(rest0, sm, new Point(0, 900), 200) == 3 && Flow.Best(new List<Size>(), wd, new Point(50, 50), 200) == 0, "where a dragged widget goes");
+        Func<string, string> wid = s => string.Join(",", Widgets.Parse(s, x => x != "date").Select(x => x.Key + (x.Value ? "+" : "")));
+        ok(wid(null) == "clock,calendar+" && wid("music, clock,nonsense,music:small") == "music+,clock" && wid("system,clock:wide,weather:small,date:huge") == "system+,clock+,weather,date" && Widgets.Parse("", x => true).Count == 0, "saved widgets");
+        ok(Widgets.Apart(TimeSpan.FromHours(-7)) == "\u22127h" && Widgets.Apart(TimeSpan.FromHours(5.5)) == "+5.5h" && Widgets.Sky(63) == "Rain" && Widgets.Sky(95) == "Thunderstorm" && Widgets.Bytes(2199023255552) == 2.0.ToString("0.0") + " TB", "widget texts");
+        ok(Widgets.Week(new DateTime(2026, 12, 27)) == 52 && Widgets.Week(new DateTime(2027, 1, 1)) == 53 && Widgets.Week(new DateTime(2024, 12, 30)) == 1, "week of the year"); Func<string, double, KeyValuePair<string, double>> eng = (n, v) => new KeyValuePair<string, double>(n, v);
+        ok(Sensors.Busiest(new[] { eng("pid_1_luid_a_eng_0", 30), eng("pid_22_luid_a_eng_0", 25), eng("pid_1_luid_a_eng_1", 40) }) == 55 && Sensors.Busiest(new KeyValuePair<string, double>[0]) == 0 && Sensors.Rated("AMD Ryzen 5 3600X 6-Core Processor") == 105 && Sensors.Rated("13th Gen Intel(R) Core(TM) i7-13700K") == 125 && Sensors.Rated("Intel(R) Core(TM) i5-1235U") == 15 && Sensors.Rated("AMD Ryzen 7 7800X3D 8-Core Processor") == 105 && Sensors.Rated("Intel(R) Core(TM) i5-12400") == 65, "graphics load and rated power");
+        ok(Player.Where(10, 5, 1, true, 100) == 15 && Player.Where(10, 5, 1, false, 100) == 10 && Player.Where(98, 5, 1, true, 100) == 100 && Player.Where(10, -3, 1, true, 100) == 10 && Player.Time(65.9) == "1:05" && Player.Time(3725) == "1:02:05" && Player.Time(-1) == "0:00", "place in a song");
+        ok(AppSound.Same("Chrome", @"C:\a\chrome.exe", "", "") && AppSound.Same("Spotify.exe", @"C:\a\Spotify.exe", "", "") && AppSound.Same("A_1!App", @"C:\a\x.exe", "A_1!Other", "") && !AppSound.Same("Chrome", @"C:\a\firefox.exe", "", "") && !AppSound.Same("", "", "", "") && AppSound.Same("Vendor.Player", @"C:\a\p.exe", "", @"c:\a\P.exe"), "the sound of an app");
+        { var a = new Rect(0, 30, 1920, 960); var z = new Size(130, 34); ok(Island.Edge(new Point(900, 57), z, a) == "" && Island.Edge(new Point(900, 48), z, a) == "t" && Island.Edge(new Point(40, 500), z, a) == "l" && Island.Edge(new Point(1900, 500), z, a) == "r" && Island.Edge(new Point(900, 985), z, a) == "b" && Island.Edge(new Point(10, 40), z, a) == "l" && Island.Row(900, 66, 300, 1600, false) == "B" && Island.Row(900, 66, 300, 1600, true) == "t" && Island.Row(365, 66, 300, 1600, true) == "L" && Island.Row(100, 66, 300, 1600, false) == "L" && Island.Row(1540, 66, 300, 1600, false) == "R", "island at an edge");
+          var l = Island.Tab(new Point(5, 5), "l", a, 48, 16); var o = Island.Inside(new Rect(1800, 900, 340, 160), a, 6); ok(l == new Rect(0, 30, 16, 48) && o == new Rect(1574, 824, 340, 160), "island inside the screen"); double x = 0, v = 0, most = 0; for (int i = 0; i < 200; i++) { Island.Spring(ref x, ref v, 100, .007); most = Math.Max(most, x); } ok(Math.Abs(x - 100) < .1 && most > 100 && most < 112, "island spring"); }
+        int odd = 0; ok(new[] { true, true, true, false, true, true, true }.All(o => !Banner.Keep(false, o, ref odd)) && Banner.Keep(false, true, ref odd) && !Banner.Keep(false, false, ref odd) && Banner.Keep(true, false, ref odd), "Windows' own pop-up stays only while it is odd");
         ok(Banner.Over(6, 0, true, false, false) && !Banner.Over(6, 0, false, false, false) && !Banner.Over(6, 10, true, false, false) && Banner.Over(11, 10, false, false, false) && !Banner.Over(11, 10, false, true, false) && Banner.Over(1, 10, true, true, false), "how long pop-ups stay");
         ok(Bar.Format(true, true, true, false) == "ddd d MMM  HH:mm" && Bar.Format(false, false, false, true) == "h:mm:ss tt" && Bar.Format(true, false, true, false) == "ddd  HH:mm", "the clock's format");
         ok(Dock2.Fit(52, 10, 1920) == 52 && Dock2.Fit(96, 30, 1920) < 53 && Dock2.Fit(96, 30, 1920) * 60 / 52 * 31 <= 1860.01 && Dock2.Fit(52, 500, 1920) == 20, "a full dock gets smaller icons");
@@ -518,6 +537,10 @@ static class Shell
         var box = new byte[128 * 128 * 4]; for (int i = 0; i < 128; i++) foreach (int j in new[] { i, 127 * 128 + i, i * 128, i * 128 + 127 }) box[j * 4 + 3] = 255;
         ok(Apps.Framed(box, 128, 128) && !Apps.Framed(px, 16, 16), "small icon frame check");
         ok(Finder.Sum("12*3.5") == (42).ToString() && Finder.Sum("3000000000*2") == "6000000000" && Finder.Sum("2026") == null && Finder.Sum("1/0") == null && Finder.Sum("a+1") == null && Finder.Sum("(1+") == null, "sums in search");
+        var list = new[] { "Steam|C:\\P\\Steam||C:\\P\\Steam\\uninstall.exe", "Krunker||x.ico|\"C:\\P\\Steam\\steam.exe\" steam://uninstall/1", "Audacity 3.7.7|\"C:\\P\\Audacity\"||\"C:\\P\\Audacity\\un.exe\" /x", "Git|C:\\P\\Git||C:\\P\\Git\\un ins.exe /S", "Office|C:\\P\\Office||a.exe 1", "Visio|C:\\P\\Office||a.exe 2", "Notes||C:\\P\\N\\notes.exe|n.exe", "Voice||||" }.Select(x => x.Split((char)124)).Select(x => new Remover.Entry { Name = x[0], Where = x[1].Trim((char)34), Icon = x[2], Run = x[3] }).ToList();
+        Func<string, string, string> un = (name, exe) => { var e = Remover.Find(new App { Name = name, Exe = exe }, list); return e == null ? "" : e.Name; }; string f1, a1; Remover.Split("C:\\P x\\un ins.exe /S 1", out f1, out a1); string f2, a2; Remover.Split("\"C:\\P x\\a.exe\" -u", out f2, out a2);
+        ok(un("Steam", "C:\\P\\Steam\\steam.exe") == "Steam" && un("Krunker", "") == "Krunker" && un("Audacity", "C:\\P\\Audacity\\audacity.exe") == "Audacity 3.7.7" && un("Git Bash", "C:\\P\\Git\\bin\\bash.exe") == "Git" && un("Word", "C:\\P\\Office\\word.exe") == "" && un("My notes", "C:\\P\\N\\notes.exe") == "Notes" && un("Other", "C:\\P\\Gitter\\g.exe") == "" && un("Web", "C:\\P\\Git\\chrome_proxy.exe") == "", "uninstaller of an app");
+        ok(f1 == "C:\\P x\\un ins.exe" && a1 == "/S 1" && f2 == "C:\\P x\\a.exe" && a2 == "-u", "uninstall commands");
         var hill = new Back { W = 100, H = 60, Px = Enumerable.Range(0, 6000).Select(i => (i % 100 * 2) << 16 | i / 100 * 4 << 8).ToArray() }; var plainly = Glass.Draw(hill, 0, 0, 100, 60, 20, 20, 0, Colors.Black, 0); var used = Enumerable.Repeat(-1, 6000).ToArray();
         ok(Glass.Draw(hill, 0, 0, 100, 60, 20, 20, 0, Colors.Black, 0, used) == used && used.SequenceEqual(plainly) && plainly[0] == 0 && (plainly[30 * 100 + 19] >> 16 & 255) < (plainly[30 * 100 + 20] >> 16 & 255) && (plainly[30 * 100 + 79] >> 16 & 255) < (plainly[30 * 100 + 80] >> 16 & 255), "glass drawn again");
         var flat = new Back { W = 100, H = 60, Px = Enumerable.Repeat(unchecked((int)0xFF808080), 6000).ToArray() }; var gl = Glass.Draw(flat, 0, 0, 100, 60, 20, 20, 30, Colors.Black, 0);

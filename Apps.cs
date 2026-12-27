@@ -116,6 +116,8 @@ static class Apps
         return All.FirstOrDefault(a => a.Launch.Equals(s, StringComparison.OrdinalIgnoreCase)) ?? (family == "" ? null : All.FirstOrDefault(a => a.Aumid.StartsWith(family + "!", StringComparison.OrdinalIgnoreCase))) ?? (File.Exists(s) ? FromExe(s) : null);
     }
 
+    // the same app in the dock. By its program only when one of them has no name of its own: web apps all run the same one
+    public static App Pin(App a) { return Pins.FirstOrDefault(p => p.Launch.Equals(a.Launch, StringComparison.OrdinalIgnoreCase) || a.Aumid != "" && p.Aumid.Equals(a.Aumid, StringComparison.OrdinalIgnoreCase) || a.Exe != "" && p.Exe.Equals(a.Exe, StringComparison.OrdinalIgnoreCase) && (a.Aumid == "" || p.Aumid == "")); }
     public static void SavePins() { File.WriteAllLines(PinFile, Pins.Select(a => a.Launch)); }
 
     public static App FromExe(string exe)

@@ -104,7 +104,7 @@ static class Art
         // light and dark parts of the logo, stretched so its details stay visible in one colour
         bool bare = mask.All(m => m == 0); if (bare) for (int i = 0; i < n; i++) lum[i] = (float)grey(ground[i], 1, 0);
         var seen = Enumerable.Range(0, n).Where(i => bare || mask[i] > .9).Select(i => lum[i]).OrderBy(v => v).ToList(); double lo = seen.Count == 0 ? 0 : seen[seen.Count / 25], hi = seen.Count == 0 ? 1 : seen[seen.Count * 24 / 25]; bool flat = hi - lo < .12;
-        double milk = (Opt.Num("glass", .5, 0, 1) - .5) * .6; float[] soft = Blur(mask, 2), shade = Blur(mask, 5); var px = new int[n]; double R = N * .23; bool glass = style == "glass", light = style == "clear light",  dark = style == "clear dark";
+        double milk = (Opt.Num("glass", 0, 0, 1) - .5) * .6; float[] soft = Blur(mask, 2), shade = Blur(mask, 5); var px = new int[n]; double R = N * .23; bool glass = style == "glass", light = style == "clear light",  dark = style == "clear dark";
         System.Threading.Tasks.Parallel.For(0, N, y =>
         {
             for (int x = 0; x < N; x++)

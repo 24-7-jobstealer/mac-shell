@@ -48,7 +48,7 @@ static class Settings
         yield return new Pref { Page = "Appearance", Group = "Glass", Text = "Glass effect", Hint = "", Words = "liquid blur transparency disable disengage performance speed live off light realtime", Names = new[] { "glass mode" },
             Info = new[] { new[] { "Off", "Plain, solid panels. Takes nothing from your PC." }, new[] { "Light", "Soft frosted glass. Takes very little, so it suits any PC." }, new[] { "Realtime", "Clear glass that bends whatever is behind it, live. Takes the most: weaker processors and graphics cards may struggle. With strong hardware you don't need to worry about it." } },
             Make = () => Steps("Glass effect", "glass mode", "realtime", new[] { new[] { "off", "Off" }, new[] { "light", "Light" }, new[] { "realtime", "Realtime" } }) };
-        yield return num("Appearance", "Glass", "Glass", "Left is clear, right is milky and easier to read", "glass", new[] { .5, 0, 1, .05 }, percent, "transparency blur liquid opacity tint", null);
+        yield return num("Appearance", "Glass", "Glass", "Left is clear, right is milky and easier to read", "glass", new[] { 0, 0, 1, .05 }, percent, "transparency blur liquid opacity tint", null);
 
         yield return num("Dock", "Size", "Icon size", "Shrinks by itself when the dock gets too full", "dock size", new[] { 52.0, 28, 96, 2 }, px, "bigger smaller", null);
         yield return on("Dock", "Size", "Magnification", "Icons grow under the pointer", "dock magnify", true, "zoom");
@@ -70,6 +70,7 @@ static class Settings
         yield return on("Menu Bar", "Clock", "24-hour time", "", "bar 24 hours", true, "am pm");
         yield return on("Menu Bar", "Clock", "Seconds", "", "bar seconds", false, "time");
         yield return on("Menu Bar", "Clock", "Dot for new notifications", "Goes away when you open the notification centre", "bar dot", true, "unread badge");
+        yield return on("Menu Bar", "Menus", "Battery", "Charge, charging and time left. Only on PCs that have a battery", "bar battery", true, "power laptop percent");
         yield return on("Menu Bar", "Menus", "Go", "Your folders", "bar go", true, "");
         yield return on("Menu Bar", "Menus", "Window", "Open windows and tiling", "bar window", true, "");
         yield return on("Menu Bar", "Menus", "Windows Tools", "Device Manager, Control Panel and the rest", "bar tools", true, "");
@@ -82,9 +83,7 @@ static class Settings
         yield return on("Notifications", "Pop-ups", "Mac-style pop-ups", "Off: Windows shows its own", "mac popups", true, "banner toast");
         yield return new Pref { Page = "Notifications", Group = "Pop-ups", Text = "Show message text", Hint = "Off: only which app it is from", Words = "privacy preview hide content", Names = new[] { "note text" }, Make = () => Switch("Show message text", "note text", true) };
         yield return new Pref { Page = "Notifications", Group = "Pop-ups", Text = "Try it out", Hint = "", Words = "sample test", Names = new string[0], Make = () => Push("Show a Sample", sample) };
-        yield return on("Notifications", "In the notification centre", "Clock", "", "note clock", true, "widget");
-        yield return on("Notifications", "In the notification centre", "Date", "", "note date", true, "widget");
-        yield return on("Notifications", "In the notification centre", "Calendar", "", "note calendar", true, "widget month");
+        yield return new Pref { Page = "Notifications", Group = "In the notification centre", Text = "Widgets", Hint = "Drag them around, remove them, or add more with the plus", Words = "clock date calendar weather music now playing world system storage note battery modify add remove", Names = new[] { "note widgets", "note clock", "note date", "note calendar" }, Make = () => Push("Modify\u2026", () => { Pop.Notices(Shell.Screens().First()); Notices.Modify(true); }) };
         yield return new Pref { Page = "Notifications", Group = "In Windows", Text = "Which apps may notify you", Hint = "Sounds and Do Not Disturb are there too", Words = "allow permission", Names = new string[0], Make = () => Push("Open\u2026", () => Shell.Run("ms-settings:notifications")) };
 
         yield return on("Windows", "Window buttons", "Mac window buttons", "Off: the normal Windows buttons", "mac window buttons", true, "circles traffic lights close minimize maximize");
@@ -101,6 +100,7 @@ static class Settings
 
         yield return new Pref { Page = "Hot Corners", Group = "", Text = "Hot Corners", Hint = "", Words = "push pointer mouse edge screen corner", Names = Corners.Names, Make = CornerPicker };
 
+        yield return on("Extras", "", "Dynamic Island", "Appears at the top while music plays. Drag it anywhere; at an edge or in the top bar it turns into a small arrow, on the dock it goes away and pauses the music", "island", true, "music notch pill now playing song");
         yield return on("Extras", "", "Volume display", "Shows MacShell's own when you press the volume keys", "volume display", true, "sound osd keys");
         yield return pick("Extras", "", "Volume display position", "", "volume place", "top", new[] { new[] { "top", "Top right" }, new[] { "bottom", "Bottom centre" } }, "sound osd", () => Volume.Show());
         yield return on("Extras", "", "Quick Look", "Point at a file or folder in File Explorer and press Space to see what is in it", "quick look", true, "preview space file explorer");
@@ -128,7 +128,10 @@ static class Settings
         Frame(); win.Show(); win.Activate(); N.SetForegroundWindow(H);
     }
     // after a new theme or accent colour
-    public static void Redraw() { if (win == null) return; double at = scroll.VerticalOffset; string q = find.Text; Frame(); find.Text = q; scroll.UpdateLayout(); scroll.ScrollToVerticalOffset(at); }
+    public static void Redraw() { if (win == null) return; double at = scroll.VerticalOffset; string q = find.Text; var had = Keyboard.FocusedElement as Slider; string name = had == null ? "" : Bare(had); Frame(); find.Text = q; scroll.UpdateLayout(); scroll.ScrollToVerticalOffset(at);
+        if (name != "") { var again = Sliders(content).FirstOrDefault(s => Bare(s) == name); if (again != null) again.Focus(); } } // the arrow keys go on working
+    static string Bare(Slider s) { return AutomationProperties.GetName(s).Split(',')[0]; } // some names end with the chosen place
+    static IEnumerable<Slider> Sliders(DependencyObject o) { return LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>().SelectMany(c => c is Slider ? new[] { (Slider)c } : Sliders(c)); }
 
     static void Frame()
     {
@@ -209,7 +212,9 @@ static class Settings
     {
         double now = Opt.Num(name, normal, lo, hi); var d = new StackPanel { Orientation = Orientation.Horizontal }; var value = Look.T(show(now), 12, Look.Dim); value.Width = 58; value.TextAlignment = TextAlignment.Right;
         var back = Look.Glyph("\uE7A7", 11); back.Foreground = Look.Dim; Slider s = null; var undo = Look.B(back, () => s.Value = normal, "Reset " + text); undo.Padding = new Thickness(6); undo.ToolTip = "Back to normal"; Action see = () => undo.Visibility = Math.Abs(s.Value - normal) > step / 10 ? Visibility.Visible : Visibility.Hidden;
-        s = Look.Sl(now, v => { v = Math.Round(v, 3); value.Text = show(v); see(); Later(name, () => { if (Math.Abs(v - normal) < step / 10) Opt.Put(name, null); else Opt.Put(name, v); Shell.Refresh(); if (after != null) after(); }); }, text);
+        bool whole = name == "glass" || name == "circle size"; // these draw this window anew, and the slider in the hand would be lost: they wait until it is let go
+        Action set = null; set = () => { if (whole && Mouse.LeftButton == MouseButtonState.Pressed) { Later(name, set); return; } double v = Math.Round(s.Value, 3); if (Math.Abs(v - normal) < step / 10) Opt.Put(name, null); else Opt.Put(name, v); Shell.Refresh(); if (after != null) after(); };
+        s = Look.Sl(now, v => { value.Text = show(Math.Round(v, 3)); see(); Later(name, set); }, text);
         s.Value = lo; s.Minimum = lo; s.Maximum = hi; s.TickFrequency = step; s.IsSnapToTickEnabled = true; s.SmallChange = step; s.LargeChange = step * 2; waiting.Remove(name); s.Value = now; waiting.Remove(name); s.Width = 190; see();
         d.Children.Add(undo); d.Children.Add(s); d.Children.Add(value); return d;
     }

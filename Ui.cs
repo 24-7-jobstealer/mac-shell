@@ -45,7 +45,7 @@ static class Look
     public static BitmapSource Sharp, SoftImage; public static Back Soft, Clear; // the wallpaper, blurred for panels and nearly clear for the dock
     public static bool DarkIcons;
 
-    static Style menuStyle, plainStyle, sliderStyle;
+    static Style menuStyle, plainStyle, sliderStyle; public static Style LineStyle { get; private set; } // a plain line that fills up, without a knob
     const string NS = "xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' ";
     public static readonly FontFamily Icons = new FontFamily("Segoe Fluent Icons"), Text = new FontFamily("Segoe UI Variable Text, Segoe UI");
 
@@ -65,11 +65,12 @@ static class Look
     public static string Rgb(int abgr) { return "#" + ((abgr & 255) << 16 | abgr & 0xFF00 | abgr >> 16 & 255).ToString("X6"); } // Windows keeps it backwards
     // the colour of everything switched on or selected. "": the Mac's usual mix, blue here and Windows' accent colour around chosen windows
     public static string KeyHex { get { string s = Opt.Text("accent", ""); return s == "" ? "#2F7CF6" : s == "windows" ? Accent.ToString() : s; } }
+    public static Brush Hover { get { return C(Dark ? "#26FFFFFF" : "#1A000000"); } }
     public static Brush Key { get { return C(KeyHex); } }
     public static bool Pale(string hex) { var c = (Color)ColorConverter.ConvertFromString(hex); return .299 * c.R + .587 * c.G + .114 * c.B > 165; } // white text would not show on it
     public static string OnKey { get { return Pale(KeyHex) ? "#1D1D1F" : "#FFFFFF"; } }
-    // how milky the glass is, .5 is normal
-    public static double Frost(double normal) { return Math.Max(0, Math.Min(.97, normal + (Opt.Num("glass", .5, 0, 1) - .5) * .8)); }
+    // how milky the glass is: 0 clear, the default; .5 what the surfaces were drawn for
+    public static double Frost(double normal) { return Math.Max(0, Math.Min(.97, normal + (Opt.Num("glass", 0, 0, 1) - .5) * .8)); }
     static bool ReadDark()
     {
         string own = Opt.Text("look", "auto"); if (own != "auto") return own == "dark";
@@ -110,7 +111,8 @@ static class Look
     }
     static void LoadStyles()
     {
-        string key = KeyHex, on = OnKey; menuStyle = ButtonStyle(key, on, 8, 1); plainStyle = ButtonStyle(Dark ? "#26FFFFFF" : "#1A000000", Fg.ToString(), 6, 1);
+        string key = KeyHex, on = OnKey; menuStyle = ButtonStyle(key, on, 8, 1); plainStyle = ButtonStyle(Hover.ToString(), Fg.ToString(), 6, 1);
+        LineStyle = (Style)XamlReader.Parse("<Style " + NS + "TargetType='Slider'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Foreground' Value='" + Fg + "'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Slider'><Grid Height='18' Background='Transparent'><Border x:Name='b' Height='6' CornerRadius='3' Background='#40808080'><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Focusable='False'><RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border CornerRadius='3' Background='{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb Width='0'/></Track.Thumb></Track></Border></Grid><ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Height' Value='8'/></Trigger><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='b' Property='Height' Value='8'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>");
         sliderStyle = (Style)XamlReader.Parse("<Style " + NS + "TargetType='Slider'><Setter Property='IsMoveToPointEnabled' Value='True'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Slider'><Grid Height='24' Background='Transparent'><Border Height='6' CornerRadius='3' Background='#40808080'/><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Command='Slider.DecreaseLarge' Focusable='False'><RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Height='6' CornerRadius='3' Background='" + key + "'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Ellipse Width='20' Height='20' Fill='White' Stroke='#40000000' StrokeThickness='.5'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate></Setter.Value></Setter></Style>");
     }
 
@@ -144,7 +146,11 @@ static class Look
         Func<double, Color> w = a => Color.FromArgb((byte)(a * strength * 255), 255, 255, 255);
         return new LinearGradientBrush(new GradientStopCollection { new GradientStop(w(.75), 0), new GradientStop(w(.08), .45), new GradientStop(w(.05), .6), new GradientStop(w(.4), 1) }, new Point(.2, 0), new Point(.8, 1));
     }
-    public static Border ChipBox(double radius, UIElement child, Thickness pad) { return new Border { CornerRadius = new CornerRadius(radius), Background = Chip, BorderBrush = Rim(.6), BorderThickness = new Thickness(1), Padding = pad, Child = child }; }
+    public static Border ChipBox(double radius, FrameworkElement child, Thickness pad)
+    {
+        if (pad.Left == 0 && child.HorizontalAlignment == HorizontalAlignment.Stretch) child.SizeChanged += (s, e) => child.Clip = new RectangleGeometry(new Rect(e.NewSize), radius - 1, radius - 1); // buttons that fill the box: their highlight must not reach over its round corners
+        return new Border { CornerRadius = new CornerRadius(radius), Background = Chip, BorderBrush = Rim(.6), BorderThickness = new Thickness(1), Padding = pad, Child = child };
+    }
 
     public static TextBlock T(string s, double size, Brush b = null, bool bold = false)
     {
@@ -154,6 +160,17 @@ static class Look
         return t;
     }
     public static TextBlock Glyph(string s, double size) { return new TextBlock { Text = s, FontSize = size, FontFamily = Icons, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center }; }
+
+    // a menu inside a panel that stays open. Plain, as the panel behind it is no glass either
+    public static ContextMenu Context()
+    {
+        var m = new ContextMenu { HasDropShadow = false }; m.Template = (ControlTemplate)XamlReader.Parse("<ControlTemplate " + NS + "TargetType='ContextMenu'><Border Margin='12' Padding='5' MinWidth='190' CornerRadius='12' BorderThickness='1' Background='" + (Dark ? "#F82A2A2E" : "#F8F6F6F9") + "' BorderBrush='" + Line + "'><Border.Effect><DropShadowEffect BlurRadius='14' ShadowDepth='3' Direction='270' Opacity='.4'/></Border.Effect><StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/></Border></ControlTemplate>"); return m;
+    }
+    public static MenuItem Choice(Item i)
+    {
+        var m = new MenuItem { Header = T(i.Text, 13), Foreground = Fg }; AutomationProperties.SetName(m, i.Text); m.Click += (s, e) => m.Dispatcher.BeginInvoke(i.Do); // once the menu is gone
+        m.Template = (ControlTemplate)XamlReader.Parse("<ControlTemplate " + NS + "TargetType='MenuItem'><Border x:Name='b' CornerRadius='7' Background='Transparent' Padding='11,4,14,5'><ContentPresenter ContentSource='Header'/></Border><ControlTemplate.Triggers><Trigger Property='IsHighlighted' Value='True'><Setter TargetName='b' Property='Background' Value='" + KeyHex + "'/><Setter Property='Foreground' Value='" + OnKey + "'/></Trigger></ControlTemplate.Triggers></ControlTemplate>"); return m;
+    }
 
     public static Button B(object content, Action act, string name, bool menu = false)
     {
@@ -262,19 +279,18 @@ class Overlay : Window
     static IntPtr Stay(IntPtr h, int m, IntPtr w, IntPtr l, ref bool done) { if (m != 0x21) return IntPtr.Zero; done = true; return (IntPtr)3; }
 }
 
-class Item { public string Text, Key; public Action Do; public bool On, Switch; } // Switch: ticks in place, and takes effect once the pointer leaves the menu
+class Item { public string Text, Key; public Action Do; public bool On; }
 
 // Menus, Control Centre and search all open through here, one at a time.
 static class Pop
 {
-    static Window win; static string id; static readonly List<Item> picked = new List<Item>(); static System.Windows.Threading.DispatcherTimer leave;
+    static Window win; static string id;
     public static IntPtr From; // the window search took the keyboard from
     public static bool IsOpen { get { return win != null; } }
 
     public static void Close()
     {
-        var w = win; win = null; id = null; if (leave != null) { leave.Stop(); leave = null; }
-        if (picked.Count > 0) { var all = picked.ToList(); picked.Clear(); Application.Current.Dispatcher.BeginInvoke((Action)(() => { foreach (var i in all) i.Do(); Shell.Refresh(); })); }
+        var w = win; win = null; id = null;
         if (w == null) return;
         w.Close(); Shell.Tidy(); IntPtr back = From; From = IntPtr.Zero; if (back != IntPtr.Zero && N.Pid(N.GetForegroundWindow()) == N.Me) N.SetForegroundWindow(back);
         N.DwmFlush(); // so the next panel does not photograph this one
@@ -289,7 +305,7 @@ static class Pop
         win = p;
         p.Deactivated += (s, e) => { if (win == p) Close(); };
         p.Closing += (s, e) => { if (win == p) win = null; }; // closed from outside, as when the app quits
-        p.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { e.Handled = true; picked.Clear(); Close(); } };
+        p.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
         p.Show();
         N.SetForegroundWindow(new WindowInteropHelper(p).Handle); p.Activate();
         if (focus != null) focus.Focus();
@@ -307,20 +323,6 @@ static class Pop
     }
     public static Back Photo(double x, double y, double w, double h) { return Back.Screen(new Rect(x - 30, y - 30, w + 60, h + 60)) ?? Look.Soft; }
 
-    // a second click takes the pick back. Closes the menu when the pointer has been away for a moment
-    static void Pick(Item i, TextBlock mark)
-    {
-        if (!picked.Remove(i)) picked.Add(i);
-        mark.Text = i.On != picked.Contains(i) ? "\uE73E" : ""; if (leave != null || win == null) return;
-        var w = win; int away = 0; leave = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        leave.Tick += (s, e) =>
-        {
-            POINT p; N.GetCursorPos(out p); var at = new Point(p.X / Shell.Scale, p.Y / Shell.Scale);
-            away = new Rect(w.Left + 16, w.Top + 16, w.ActualWidth - 32, w.ActualHeight - 32).Contains(at) ? 0 : away + 1; if (away >= 3) Close();
-        };
-        leave.Start();
-    }
-
     public static FrameworkElement MenuBody(IEnumerable<Item> items)
     {
         var s = new StackPanel { Margin = new Thickness(5), MinWidth = 200, MaxWidth = 420 };
@@ -332,7 +334,7 @@ static class Pop
             var mark = Look.Glyph(i.On ? "\uE73E" : "", 10); mark.Width = 16; mark.HorizontalAlignment = HorizontalAlignment.Left; row.Children.Add(mark);
             if (i.Key != null) { var k = Look.T(i.Key, 12); k.Opacity = .6; k.Margin = new Thickness(24, 0, 0, 0); DockPanel.SetDock(k, Dock.Right); row.Children.Add(k); }
             row.Children.Add(Look.T(i.Text, 13));
-            var b = Look.B(row, () => { if (i.Switch) Pick(i, mark); else { Close(); i.Do(); } }, i.Text, true); b.HorizontalContentAlignment = HorizontalAlignment.Stretch; b.Padding = new Thickness(4, 3, 10, 4);
+            var b = Look.B(row, () => { Close(); i.Do(); }, i.Text, true); b.HorizontalContentAlignment = HorizontalAlignment.Stretch; b.Padding = new Thickness(4, 3, 10, 4);
             s.Children.Add(b);
         }
         return s;
@@ -363,7 +365,7 @@ static class Pop
     // Control Centre from a corner of the screen, where its button would open it
     public static void ControlCentre(Rect s) { Show("control" + s.X, s.Right - Center.Width - 8, s.Y + Bar.Height + 3, false, Center.Body()); }
 
-    static TextBox Input(double size, string name)
+    public static TextBox Input(double size, string name)
     {
         var t = new TextBox { FontSize = size, FontFamily = Look.Text, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Look.Fg, CaretBrush = Look.Fg, VerticalContentAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(t, name);
@@ -453,12 +455,13 @@ static class Pop
     public static FrameworkElement LauncherBody(out TextBox box)
     {
         TextBox input = box = Input(15, "Search apps"); input.Foreground = input.CaretBrush = Brushes.White;
+        bool away = false; var menu = Look.Context(); Mouse.AddPreviewMouseDownOutsideCapturedElementHandler(menu, (s, e) => away = e.ChangedButton == MouseButton.Left); // a click beside the menu only closes the menu
         var tiles = Apps.All.Select(a =>
         {
             var pic = Look.Tile(a.Launch, a.Name); pic.Width = pic.Height = 76;
             var label = Look.T(a.Name, 13, Brushes.White); label.HorizontalAlignment = HorizontalAlignment.Center; label.MaxWidth = 130; label.Margin = new Thickness(0, 8, 0, 0);
             var s = new StackPanel(); s.Children.Add(pic); s.Children.Add(label);
-            var b = Look.B(s, () => { Close(); a.Start(); }, a.Name); b.Width = 152; b.Margin = new Thickness(8); b.Padding = new Thickness(6, 12, 6, 10); b.HorizontalContentAlignment = HorizontalAlignment.Center; b.ToolTip = a.Name;
+            var b = Look.B(s, () => { Close(); a.Start(); }, a.Name); b.Width = 152; b.Margin = new Thickness(8); b.Padding = new Thickness(6, 12, 6, 10); b.HorizontalContentAlignment = HorizontalAlignment.Center; b.ToolTip = a.Name; b.ContextMenu = menu; b.ContextMenuOpening += (o, e) => { menu.Items.Clear(); foreach (var i in AppMenu(a)) menu.Items.Add(Look.Choice(i)); };
             return new { a, b };
         }).ToList();
         var wrap = new WrapPanel { Width = 168 * 7, HorizontalAlignment = HorizontalAlignment.Center };
@@ -473,8 +476,15 @@ static class Pop
         var root = new Grid { Background = new ImageBrush(Look.SoftImage) }; root.Children.Add(new Border { Background = Look.C("#70101014") });
         var col = new DockPanel(); DockPanel.SetDock(field, Dock.Top); col.Children.Add(field);
         col.Children.Add(new ScrollViewer { Content = wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false }); root.Children.Add(col);
+        root.PreviewMouseLeftButtonUp += (s, e) => { if (!away) return; away = false; e.Handled = true; Mouse.Capture(null); };
         root.MouseLeftButtonUp += (s, e) => Close(); // a click between the icons, like on a Mac
         return root;
+    }
+    static IEnumerable<Item> AppMenu(App a)
+    {
+        bool kept = Apps.Pin(a) != null; yield return new Item { Text = kept ? "Remove from Dock" : "Keep in Dock", Do = () => Shell.Keep(a, !kept) };
+        string place = Remover.Place(a); if (place != "") yield return new Item { Text = "Show in File Explorer", Do = () => { Close(); Remover.Reveal(place); } };
+        Action gone = Remover.For(a); if (gone != null) yield return new Item { Text = "Uninstall\u2026", Do = () => { Close(); gone(); } };
     }
 
     public static void Launcher()
@@ -494,10 +504,17 @@ static class Bar
 
     public static readonly List<TextBlock> Names = new List<TextBlock>(), Clocks = new List<TextBlock>();
 
+    static readonly Dictionary<Rect, DockPanel> Rows = new Dictionary<Rect, DockPanel>();
+    // the free part between the menus and the icons; both sides change with the app and the settings. False while there is no bar
+    public static bool Free(Rect screen, out double lo, out double hi)
+    {
+        lo = screen.Left; hi = screen.Right; DockPanel row; if (Shell.HideBar || !Rows.TryGetValue(screen, out row) || row.ActualWidth == 0) return false; var root = (UIElement)row.Parent;
+        foreach (FrameworkElement e in row.Children) { if (!e.IsVisible) continue; if (DockPanel.GetDock(e) == Dock.Left) lo = Math.Max(lo, screen.X + e.TranslatePoint(new Point(e.ActualWidth, 0), root).X); else hi = Math.Min(hi, screen.X + e.TranslatePoint(new Point(), root).X); } return true;
+    }
     public static FrameworkElement Build(Rect screen)
     {
         double originX = screen.X; var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Frost(Look.Dark ? .25 : .45), () => Look.Soft, s => new Point(0, 0)));
-        double k = Height / 28; var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 14, 1), LayoutTransform = new ScaleTransform(k, k) }; root.Children.Add(row);
+        double k = Height / 28; var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 14, 1), LayoutTransform = new ScaleTransform(k, k) }; root.Children.Add(row); Rows[screen] = row;
         root.MouseDown += (s, e) => Pop.Close();
         Func<UIElement, string, Dock, Action<double>, Button> add = (c, name, side, act) =>
         {
@@ -519,6 +536,7 @@ static class Bar
         add(time, "Clock and notifications", Dock.Right, x => Pop.Notices(screen));
         add(Look.Glyph("\uE9E9", 14), "Control Centre", Dock.Right, x => Pop.Show("control" + originX, x - 200, Height + 3, false, Center.Body()));
         if (Opt.Get("bar search", true)) add(Look.Glyph("\uE721", 13), "Search", Dock.Right, x => Pop.Search());
+        if (Opt.Get("bar battery", true)) Battery.Face(c => add(c, "Battery", Dock.Right, x => Pop.Show("battery" + originX, x, Height + 3, false, Battery.Panel())));
         // reaches into the corner of the screen, like the one at the end of the Windows taskbar
         var desk = Look.B(new Border { Width = 1, Height = 14, Background = Look.Dim }, () => { Pop.Close(); N.Keys(0x5B, 0x44); }, "Show desktop");
         desk.ToolTip = "Show desktop"; desk.Width = 12; desk.Padding = new Thickness(0); desk.HorizontalAlignment = HorizontalAlignment.Right; desk.HorizontalContentAlignment = HorizontalAlignment.Center; root.Children.Add(desk);
@@ -526,13 +544,13 @@ static class Bar
         return root;
     }
 
-    public static void Forget() { Names.Clear(); Clocks.Clear(); Dots.Clear(); }
+    public static void Forget() { Names.Clear(); Clocks.Clear(); Dots.Clear(); Rows.Clear(); Battery.Forget(); }
     public static string Format(bool day, bool date, bool full, bool seconds) { return ((day ? "ddd " : "") + (date ? "d MMM " : "")).TrimEnd() + (day || date ? "  " : "") + (full ? "HH:mm" : "h:mm") + (seconds ? ":ss" : "") + (full ? "" : " tt"); }
     // one name per screen, in the order the bars were built
     public static void Tick(List<string> names)
     {
         string now = DateTime.Now.ToString(Format(Opt.Get("bar weekday", true), Opt.Get("bar date", true), Opt.Get("bar 24 hours", true), Opt.Get("bar seconds", false)));
-        foreach (var c in Clocks) if (c.Text != now) c.Text = now;
+        foreach (var c in Clocks) if (c.Text != now) c.Text = now; Battery.Tick();
         for (int i = 0; names != null && i < Names.Count && i < names.Count; i++) if (Names[i].Text != names[i]) Names[i].Text = names[i];
     }
 }

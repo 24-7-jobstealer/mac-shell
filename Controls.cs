@@ -136,6 +136,7 @@ static class Sys
         return Each(Devices(), flow, 1).Select(d => { string id; d.GetId(out id); return new Sound { Id = id, Name = NameOf(d), Current = id == now }; }).ToList();
     }
     public static void Use(Sound s) { var p = (IPolicyConfig)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"))); for (int role = 0; role < 3; role++) p.SetDefaultEndpoint(s.Id, role); }
+    public static List<IMMDevice> Speakers() { return Each(Devices(), 0, 1).ToList(); }
     public static float Volume(int flow) { var a = Level(flow); if (a == null) return -1; float v; a.GetMasterVolumeLevelScalar(out v); return v; }
     public static void SetVolume(int flow, double v) { var a = Level(flow); if (a != null) a.SetMasterVolumeLevelScalar((float)v, IntPtr.Zero); }
     public static bool Muted(int flow) { var a = Level(flow); if (a == null) return false; bool m; a.GetMute(out m); return m; }

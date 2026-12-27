@@ -17,7 +17,7 @@ class Notice { public uint Id; public string App = "", Aumid = "", Title = "", B
 static class Notices
 {
     const double Side = 16; public static double K { get { return Opt.Num("centre size", 1, .8, 1.5); } } public static double Width { get { return Math.Round(344 * K); } } // K: how large the user wants them
-    static T Sized<T>(T e) where T : FrameworkElement { e.LayoutTransform = new ScaleTransform(K, K); return e; }
+    public static T Sized<T>(T e) where T : FrameworkElement { e.LayoutTransform = new ScaleTransform(K, K); return e; }
     // the dot on the clock: something came in since the panel was last open
     static readonly HashSet<uint> seen = new HashSet<uint>(); static DispatcherTimer look; static bool first = true;
     public static void Watch()
@@ -35,7 +35,7 @@ static class Notices
     public static Func<Task<List<Notice>>> Read = FromWindows; // null: Windows does not let us
     static List<Notice> shown, known; static readonly HashSet<string> open = new HashSet<string>(); static readonly List<Glass> glasses = new List<Glass>(); // known: what Windows had at the last look, so the panel opens with its cards already there
     public static bool IsOpen { get { return scroll != null && scroll.IsVisible; } }
-    static StackPanel cards; static ScrollViewer scroll; static Back behind; static Point corner;
+    static StackPanel cards; static Border foot; static ScrollViewer scroll; static Back behind; static Point corner;
 
     // in the background: Windows takes a tenth of a second to hand them over, and everything on the screen would stand still meanwhile
     static async Task<List<Notice>> FromWindows()
@@ -73,7 +73,7 @@ static class Notices
     public static FrameworkElement Body(Back back, Point at, double height)
     {
         behind = back; corner = at; shown = null; open.Clear(); cards = new StackPanel();
-        var all = new StackPanel { Margin = new Thickness(0, 6, 0, 16) }; all.Children.Add(cards); all.Children.Add(Widgets()); all.Children.Add(Foot());
+        var all = new StackPanel { Margin = new Thickness(0, 6, 0, 16) }; all.Children.Add(cards); all.Children.Add(Widgets.Build(Bend)); all.Children.Add(foot = new Border()); Foot();
         scroll = new ScrollViewer { Content = all, Width = Width + 2 * Side, Height = height, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
         var mine = scroll; mine.ScrollChanged += (s, e) => { if (mine == scroll) Bend(); };
         if (known != null) Show(known.Where(n => !Banner.Gone.Contains(n.Id)).ToList());
@@ -97,7 +97,7 @@ static class Notices
 
     // ---- glass cards. The glass bends what lies behind each card, so it is drawn again when the cards move
     static void Bend() { glasses.RemoveAll(g => !g.IsDescendantOf(scroll)); foreach (var g in glasses) { Point p = g.TranslatePoint(new Point(), scroll); if (p.Y < scroll.ActualHeight && p.Y + g.ActualHeight > 0) g.Redraw(); } }
-    static Grid Pane(FrameworkElement inner, double radius)
+    public static Grid Pane(FrameworkElement inner, double radius)
     {
         Glass glass = null; Sized(inner); var p = Pop.Panel(inner, radius, behind, s => { Point q = glass != null && glass.IsDescendantOf(scroll) ? glass.TranslatePoint(new Point(), scroll) : new Point(); return new Point(corner.X + q.X, corner.Y + q.Y); });
         glass = p.Children.OfType<Glass>().First(); glasses.Add(glass); p.Margin = new Thickness(Side, 5, Side, 5); return p;
@@ -168,48 +168,30 @@ static class Notices
     {
         var b = Look.B(new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(11, 4, 11, 5), Background = Look.C(Look.Dark ? "#D83A3A42" : "#E8F4F4F8"), BorderBrush = Look.Rim(.6), BorderThickness = new Thickness(1), Child = Look.T(text, 12, Look.Fg) }, act, text); b.Template = Lights.Bare; b.Cursor = System.Windows.Input.Cursors.Hand; return b;
     }
-    static FrameworkElement Foot()
+    public static void Modify(bool on) { Widgets.Modify(on); Foot(); }
+    static void Foot()
     {
         var s = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) }; Sized(s);
-        var a = Pill("Notification Settings", () => Go("ms-settings:notifications")); a.Margin = new Thickness(0, 0, 8, 0); s.Children.Add(a); s.Children.Add(Pill("Open in Windows", () => { Pop.Close(); N.Keys(0x5B, 0x4E); })); return s;
+        var a = Pill("Notification Settings", () => Go("ms-settings:notifications")); a.Margin = new Thickness(0, 0, 8, 0); s.Children.Add(a); var o = Pill("Open in Windows", () => { Pop.Close(); N.Keys(0x5B, 0x4E); }); o.Margin = new Thickness(0, 0, 8, 0); s.Children.Add(o);
+        bool on = Widgets.Modifying; s.Children.Add(Pill(on ? "Done" : "Modify", () => Modify(!on))); foot.Child = s;
     }
 
-    // ---- widgets
-    static FrameworkElement Widgets()
-    {
-        var s = new StackPanel(); double half = (Width - 10) / 2; var row = new Grid { Height = half + 10 }; row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition());
-        bool two = Opt.Get("note clock", true) && Opt.Get("note date", true); if (!two) row.ColumnDefinitions.RemoveAt(1);
-        if (Opt.Get("note clock", true)) { var clock = Pane(Clock(half), 26); clock.Margin = new Thickness(Side, 5, two ? 5 : Side, 5); row.Children.Add(clock); }
-        var day = new StackPanel { Margin = new Thickness(17, 14, 12, 12) }; day.Children.Add(Look.T(DateTime.Now.ToString("dddd").ToUpper(), 12.5, Look.C("#FF453A"), true)); var num = Look.T(DateTime.Now.Day + "", 58, Look.Fg); num.Margin = new Thickness(-3, -8, 0, 0); num.FontWeight = FontWeights.Light; day.Children.Add(num); day.Children.Add(Look.T(DateTime.Now.ToString("MMMM yyyy"), 13, Look.Dim));
-        var date = Pane(day, 26); date.Margin = new Thickness(two ? 5 : Side, 5, Side, 5); if (two) Grid.SetColumn(date, 1); if (Opt.Get("note date", true)) row.Children.Add(date); if (row.Children.Count > 0) s.Children.Add(row);
-        if (!Opt.Get("note calendar", true)) return s;
-        var month = new Border { Padding = new Thickness(14, 12, 14, 12) }; Month(month, DateTime.Today); s.Children.Add(Pane(month, 26)); return s;
-    }
-    static FrameworkElement Clock(double size)
-    {
-        var c = new Canvas { Width = 100, Height = 100 }; Action<Shape, double, double> put = (e, x, y) => { Canvas.SetLeft(e, x); Canvas.SetTop(e, y); c.Children.Add(e); };
-        put(new Ellipse { Width = 86, Height = 86, Fill = Look.C("#F7F7F9") }, 7, 7);
-        for (int i = 0; i < 12; i++) c.Children.Add(new Line { X1 = 50, X2 = 50, Y1 = 12, Y2 = i % 3 == 0 ? 20 : 17, Stroke = Look.C(i % 3 == 0 ? "#55555A" : "#A0A0A6"), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, RenderTransform = new RotateTransform(i * 30, 50, 50) });
-        Func<double, double, double, string, RotateTransform> hand = (from, to, w, color) => { var r = new RotateTransform(0, 50, 50); c.Children.Add(new Line { X1 = 50, X2 = 50, Y1 = from, Y2 = to, Stroke = Look.C(color), StrokeThickness = w, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, RenderTransform = r }); return r; };
-        var h = hand(50, 29, 3.6, "#1C1C1E"); var m = hand(50, 17, 3, "#1C1C1E"); var s = hand(57, 14, 1, "#FF9500"); put(new Ellipse { Width = 5, Height = 5, Fill = Look.C("#FF9500") }, 47.5, 47.5);
-        Action set = () => { var n = DateTime.Now; h.Angle = n.Hour % 12 * 30 + n.Minute * .5; m.Angle = n.Minute * 6 + n.Second * .1; s.Angle = n.Second * 6; }; set();
-        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) }; t.Tick += (o, e) => set(); c.Loaded += (o, e) => t.Start(); c.Unloaded += (o, e) => t.Stop();
-        var v = new Viewbox { Child = c, Margin = new Thickness(4) }; System.Windows.Automation.AutomationProperties.SetName(v, "Clock"); return v;
-    }
+    // ---- the month
+    public static FrameworkElement Calendar(bool wide) { var month = new Border { Padding = wide ? new Thickness(14, 12, 14, 12) : new Thickness(9, 11, 9, 6) }; Month(month, DateTime.Today, wide); return month; }
     // the days before the first of a month, in a week that starts on `first`
     public static int Lead(DateTime month, DayOfWeek first) { return ((int)new DateTime(month.Year, month.Month, 1).DayOfWeek - (int)first + 7) % 7; }
-    static void Month(Border host, DateTime at)
+    static void Month(Border host, DateTime at, bool wide)
     {
         var s = new StackPanel(); var head = new DockPanel { Margin = new Thickness(6, 0, 0, 4) }; var format = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat;
-        foreach (int step in new[] { 1, -1 }) { int k = step; var b = Look.B(Look.Glyph(k > 0 ? "\uE76C" : "\uE76B", 10), () => Month(host, at.AddMonths(k)), k > 0 ? "Next month" : "Previous month"); b.Padding = new Thickness(9, 6, 9, 6); DockPanel.SetDock(b, Dock.Right); head.Children.Add(b); }
-        head.Children.Add(Look.T(at.ToString("MMMM yyyy"), 13.5, Look.Fg, true)); s.Children.Add(head);
+        foreach (int step in wide ? new[] { 1, -1 } : new int[0]) { int k = step; var b = Look.B(Look.Glyph(k > 0 ? "\uE76C" : "\uE76B", 10), () => Month(host, at.AddMonths(k), wide), k > 0 ? "Next month" : "Previous month"); b.Padding = new Thickness(9, 6, 9, 6); DockPanel.SetDock(b, Dock.Right); head.Children.Add(b); }
+        head.Children.Add(Look.T(at.ToString(wide ? "MMMM yyyy" : "MMMM"), wide ? 13.5 : 12, wide ? Look.Fg : Look.C("#FF453A"), true)); s.Children.Add(head);
         var g = new System.Windows.Controls.Primitives.UniformGrid { Columns = 7 }; int lead = Lead(at, format.FirstDayOfWeek), days = DateTime.DaysInMonth(at.Year, at.Month);
-        for (int i = 0; i < 7; i++) { var d = Look.T(format.ShortestDayNames[((int)format.FirstDayOfWeek + i) % 7], 11, Look.Dim, true); d.HorizontalAlignment = HorizontalAlignment.Center; d.Margin = new Thickness(0, 2, 0, 3); g.Children.Add(d); }
+        for (int i = 0; i < 7; i++) { var d = Look.T(wide ? format.ShortestDayNames[((int)format.FirstDayOfWeek + i) % 7] : format.ShortestDayNames[((int)format.FirstDayOfWeek + i) % 7].Substring(0, 1), wide ? 11 : 9.5, Look.Dim, true); d.HorizontalAlignment = HorizontalAlignment.Center; d.Margin = new Thickness(0, 2, 0, 3); g.Children.Add(d); }
         for (int i = 0; i < 42; i++) // always six weeks, so the card keeps its height
         {
-            int n = i - lead + 1; var cell = new Grid { Height = 27 }; g.Children.Add(cell); if (n < 1 || n > days) continue;
-            bool today = new DateTime(at.Year, at.Month, n) == DateTime.Today; if (today) cell.Children.Add(new Ellipse { Width = 26, Height = 26, Fill = Look.C("#FF453A") });
-            var t = Look.T(n + "", 12.5, today ? Brushes.White : Look.Fg, today); t.HorizontalAlignment = HorizontalAlignment.Center; cell.Children.Add(t);
+            int n = i - lead + 1; var cell = new Grid { Height = wide ? 27 : 17.5 }; g.Children.Add(cell); if (n < 1 || n > days) continue;
+            bool today = new DateTime(at.Year, at.Month, n) == DateTime.Today; if (today) cell.Children.Add(new Ellipse { Width = wide ? 26 : 17, Height = wide ? 26 : 17, Fill = Look.C("#FF453A") });
+            var t = Look.T(n + "", wide ? 12.5 : 10, today ? Brushes.White : Look.Fg, today); t.HorizontalAlignment = HorizontalAlignment.Center; cell.Children.Add(t);
         }
         s.Children.Add(g); host.Child = s;
     }

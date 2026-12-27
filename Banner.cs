@@ -57,13 +57,13 @@ static class Banner
     // follows Windows' pop-ups for as long as they are up
     static async void Watch(IntPtr h)
     {
-        if (watching) return; watching = true; int empty = 0;
+        if (watching) return; watching = true; int strange = 0;
         try
         {
             while (On && Shown(h))
             {
-                var now = await Task.Run(() => Read(h));
-                if (now.Count == 0 ? ++empty == 4 : now.Any(t => t.Typing)) { if (!plain) { plain = true; foreach (var c in cards.ToList()) Close(c); Put(h); } } // something to type in, or a kind we cannot read
+                bool odd = false; var now = await Task.Run(() => Read(h, out odd)); bool keep = Keep(now.Any(t => t.Typing), odd, ref strange);
+                if (keep != plain) { plain = keep; if (plain) foreach (var c in cards.ToList()) Close(c); Put(h); } // only for as long as that one is up: in a busy chat Windows shows one after another in the same window
                 done.RemoveWhere(k => !now.Any(t => t.Key == k));
                 if (!plain) { foreach (var c in cards.ToList()) if (!c.Sample && !now.Any(t => t.Key == c.T.Key)) Leave(c); foreach (var t in now) if (!done.Contains(t.Key) && !cards.Any(c => c.T.Key == t.Key)) Show(t); }
                 await Task.Delay(200);
@@ -72,12 +72,14 @@ static class Banner
         catch (Exception e) { Shell.Log(e); plain = true; Put(h); }
         finally { watching = plain = false; done.Clear(); foreach (var c in cards.ToList()) if (!c.Sample) Leave(c); }
     }
-    static List<Toast> Read(IntPtr h)
+    // Windows' own stays in sight when there is something to type in, or a kind we cannot read, four looks in a row. Between two messages the window is empty for a moment, which is neither
+    public static bool Keep(bool typing, bool odd, ref int strange) { strange = odd ? strange + 1 : 0; return typing || strange >= 4; }
+    static List<Toast> Read(IntPtr h, out bool odd)
     {
-        var res = new List<Toast>(); Func<AutomationElement, string, string> id = (e, was) => { try { return e.Current.AutomationId; } catch (ElementNotAvailableException) { return was; } };
+        odd = false; var res = new List<Toast>(); Func<AutomationElement, string, string> id = (e, was) => { try { return e.Current.AutomationId; } catch (ElementNotAvailableException) { return was; } };
         try
         {
-            foreach (AutomationElement v in AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "FlexibleToastView")))
+            var all = AutomationElement.FromHandle(h); foreach (AutomationElement v in all.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "FlexibleToastView")))
             {
                 var t = new Toast { View = v, Key = string.Join(".", v.GetRuntimeId()) }; // Windows uses one pop-up again for the next message, so the text is part of the key
                 var body = new List<string>(); string verb = null;
@@ -92,6 +94,7 @@ static class Banner
                 }
                 t.Body = string.Join("\n", body); t.Key += "|" + t.App + "|" + t.Title + "|" + t.Body; if (t.Title + t.Body != "") res.Add(t);
             }
+            odd = res.Count == 0 && all.FindFirst(TreeScope.Descendants, new NotCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "ToastCenterScrollViewer"))) != null;
         }
         catch (ElementNotAvailableException) { } catch (COMException) { } // it went away while we were reading
         return res;

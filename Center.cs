@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using Windows.Devices.Radios;
 
@@ -16,16 +17,21 @@ class Tile
     public Border Root; public bool On; readonly Ellipse dot = new Ellipse(); readonly TextBlock sub, sign; readonly Button knob; readonly string name;
     public Tile(string glyph, string title, Action<Tile> toggle, Action page)
     {
-        name = title; var icon = new Grid { Width = 30, Height = 30 }; icon.Children.Add(dot);
+        name = title; bool two = toggle != null && page != null; Action main = () => { if (toggle != null) toggle(this); else page(); }; // two: the arrow opens the options, all the rest switches. Otherwise it is one button
+        var icon = new Grid { Width = 30, Height = 30, Margin = new Thickness(8, 0, 8, 0) }; icon.Children.Add(dot);
         sign = Look.Glyph(glyph, 14); icon.Children.Add(sign);
-        knob = Look.B(icon, () => { if (toggle != null) toggle(this); else page(); }, title); knob.Padding = new Thickness(8, 8, 4, 8);
         sub = Look.T("", 11, Look.Dim); var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; text.Children.Add(Look.T(title, 12.5)); text.Children.Add(sub);
-        var row = new DockPanel(); if (page != null) { var c = Look.Glyph("\uE76C", 9); c.Foreground = Look.Dim; DockPanel.SetDock(c, Dock.Right); row.Children.Add(c); }
-        row.Children.Add(text);
-        var open = Look.B(row, () => { if (page != null) page(); else toggle(this); }, title + (page != null ? " options" : " switch")); open.HorizontalContentAlignment = HorizontalAlignment.Stretch; open.Padding = new Thickness(5, 4, 9, 4);
-        var all = new DockPanel(); all.Children.Add(knob); all.Children.Add(open);
-        Root = Look.ChipBox(18, all, new Thickness(0)); Root.Margin = new Thickness(4); Root.Height = 52; Set(false, "");
+        var row = new DockPanel { Background = Brushes.Transparent }; row.Children.Add(icon); var arrow = Look.Glyph("\uE76C", 9); arrow.Foreground = Look.Dim; arrow.Margin = new Thickness(0, 0, 3, 0);
+        var end = new Border { Width = 24, Background = Brushes.Transparent, Child = arrow }; // straight at the left, and the round end on the right comes from the button itself
+        DockPanel.SetDock(end, Dock.Right); if (page != null && !two) row.Children.Add(end); row.Children.Add(text);
+        knob = Look.B(row, main, title); knob.Template = Lights.Bare; var parts = new DockPanel(); Button open = null; if (two) { open = Look.B(end, page, title + " options"); open.Template = Lights.Bare; DockPanel.SetDock(open, Dock.Right); parts.Children.Add(open); } parts.Children.Add(knob);
+        // wherever the pointer is, the whole button lights up; the arrow gets a second light when a click opens another menu
+        var glow = new Border { Background = Look.Hover, Visibility = Visibility.Hidden }; var all = new Grid(); all.Children.Add(glow); all.Children.Add(parts); Root = Look.ChipBox(18, all, new Thickness(0)); Root.Margin = new Thickness(4); Root.Height = 52; Set(false, "");
+        Action see = () => { bool keys = Keys, at = open != null && (open.IsMouseOver || keys && open.IsKeyboardFocused); bool lit = Root.IsMouseOver || keys && knob.IsKeyboardFocused || at, more = at || lit && page != null && !two; glow.Visibility = lit ? Visibility.Visible : Visibility.Hidden; arrow.Foreground = more ? Look.Fg : Look.Dim; end.Background = more ? Look.Hover : Brushes.Transparent; };
+        Root.MouseEnter += (s, e) => see(); Root.MouseLeave += (s, e) => see(); foreach (var b in two ? new[] { knob, open } : new[] { knob }) { b.MouseEnter += (s, e) => see(); b.MouseLeave += (s, e) => see(); b.IsKeyboardFocusedChanged += (s, e) => see(); }
     }
+    // a click leaves the focus behind, which only someone at the keyboard wants to see
+    public static bool Keys { get { return System.Windows.Input.InputManager.Current.MostRecentInputDevice is System.Windows.Input.KeyboardDevice; } }
     public void Set(bool on, string text)
     {
         On = on; sub.Text = text; sub.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible; dot.Fill = on ? Look.Key : Look.C("#808A8A92"); sign.Foreground = on ? Look.C(Look.OnKey) : Brushes.White;
@@ -98,11 +104,8 @@ static class Center
         if (v0 >= 0) s.Children.Add(Slide(Sys.Muted(0) ? "\uE74F" : "\uE767", "Volume", v0, x => Sys.SetVolume(0, x), g => { bool m = !Sys.Muted(0); Sys.Mute(0, m); g.Text = m ? "\uE74F" : "\uE767"; }, Sound));
         else s.Children.Add(Row("\uE767", "Sound", "No output", Sound, false));
 
-        var media = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-        foreach (var m in new[] { new { g = "\uE892", k = (byte)0xB1, n = "Previous track" }, new { g = "\uE768", k = (byte)0xB3, n = "Play or pause" }, new { g = "\uE893", k = (byte)0xB0, n = "Next track" } })
-        { byte k = m.k; var b = Look.B(Look.Glyph(m.g, 16), () => N.Keys(k), m.n); b.Padding = new Thickness(18, 8, 18, 8); media.Children.Add(b); }
-        s.Children.Add(Gap(Look.ChipBox(18, media, new Thickness(0)))); s.Children.Add(note);
-        s.Children.Add(Row(null, "Icon style\u2026", "", () => { Pop.Close(); Settings.Show("Appearance"); }, false));
+        s.Children.Add(Gap(Look.ChipBox(18, Media(), new Thickness(0)))); s.Children.Add(note);
+        var style = Row(null, "Icon style\u2026", "", () => { Pop.Close(); Settings.Show("Appearance"); }, false); style.Margin = new Thickness(0, 7, 0, 0); s.Children.Add(style);
     }
     static double F(Sys.Panel p) { return (p.Now - p.Min) / (double)(p.Max - p.Min); }
     static async Task SpotState(Tile t) { var v = await Task.Run(() => Sys.Hotspot()); t.Set(v == true, v == null ? "Not available" : v == true ? await Task.Run(() => Sys.HotspotInfo()) : "Off"); }
@@ -111,12 +114,28 @@ static class Center
     static FrameworkElement Gap(Border b) { b.Margin = new Thickness(0, 8, 0, 0); return b; }
     static TextBlock Note(string t) { var n = Look.T(t, 12.5, Look.Dim); n.TextWrapping = TextWrapping.Wrap; n.Margin = new Thickness(10, 8, 10, 6); AutomationProperties.SetLiveSetting(n, AutomationLiveSetting.Polite); return n; }
 
+    // the keys, and once something plays the song drops open above them
+    static FrameworkElement Media()
+    {
+        var all = new StackPanel(); var p = new Player(all, 62); var keys = p.Keys(); var song = p.Whole(); song.Margin = new Thickness(13, 13, 13, 4); song.VerticalAlignment = VerticalAlignment.Top;
+        var drop = new Border { Child = song, Height = 0, Opacity = 0, ClipToBounds = true, IsHitTestVisible = false }; p.Bar.IsEnabled = false; all.Children.Add(drop); all.Children.Add(keys); double goal = 0;
+        p.Changed = on =>
+        {
+            song.Measure(new Size(Width - 26, double.PositiveInfinity)); double to = on ? song.DesiredSize.Height : 0; if (Math.Abs(to - goal) < 1) return; goal = to; drop.IsHitTestVisible = on; p.Bar.IsEnabled = on;
+            drop.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(to, TimeSpan.FromSeconds(.34)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }); drop.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(on ? 1 : 0, TimeSpan.FromSeconds(on ? .4 : .15)));
+        };
+        return all;
+    }
+    public static void Light(Button b, Action<bool> show) { Action see = () => show(b.IsMouseOver || Tile.Keys && b.IsKeyboardFocused); b.MouseEnter += (s, e) => see(); b.MouseLeave += (s, e) => see(); b.IsKeyboardFocusedChanged += (s, e) => see(); }
     static FrameworkElement Slide(string glyph, string name, double v, Action<double> set, Action<TextBlock> mute, Action more)
     {
         var d = new DockPanel(); var g = Look.Glyph(glyph, 16); g.Foreground = Look.Fg;
         if (mute != null) { var b = Look.B(g, () => mute(g), "Mute " + name); b.Padding = new Thickness(5, 3, 5, 3); b.Margin = new Thickness(-5, 0, 6, 0); d.Children.Add(b); } else { g.Margin = new Thickness(0, 0, 11, 0); d.Children.Add(g); }
-        if (more != null) { var c = Look.Glyph("\uE76C", 10); c.Foreground = Look.Dim; var b = Look.B(c, more, name + " options"); b.Padding = new Thickness(6, 6, 6, 6); b.Margin = new Thickness(8, 0, -6, 0); DockPanel.SetDock(b, Dock.Right); d.Children.Add(b); }
-        d.Children.Add(Look.Sl(v, set, name)); return Gap(Look.ChipBox(18, d, new Thickness(13, 8, 13, 8)));
+        d.Children.Add(Look.Sl(v, set, name)); if (more == null) return Gap(Look.ChipBox(18, d, new Thickness(13, 8, 13, 8)));
+        // the arrow has the whole end of the row, like on the buttons above
+        var c = Look.Glyph("\uE76C", 10); c.Foreground = Look.Dim; c.Margin = new Thickness(0, 0, 4, 0); var end = new Border { Width = 30, Background = Brushes.Transparent, Child = c }; var o = Look.B(end, more, name + " options"); o.Template = Lights.Bare; DockPanel.SetDock(o, Dock.Right);
+        Light(o, at => { end.Background = at ? Look.Hover : Brushes.Transparent; c.Foreground = at ? Look.Fg : Look.Dim; });
+        d.Margin = new Thickness(13, 8, 7, 8); var all = new DockPanel(); all.Children.Add(o); all.Children.Add(d); return Gap(Look.ChipBox(18, all, new Thickness(0)));
     }
 
     static Button Row(string glyph, string text, string sub, Action act, bool on)
