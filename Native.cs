@@ -107,9 +107,12 @@ static class N
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr bmp, int start, int lines, byte[] bits, ref BITMAPINFOHEADER bi, int use);
 
+    public static bool InFront(IntPtr h) { return GetAncestor(GetForegroundWindow(), 3) == h; } // it or a dialog of its own
+    public static IntPtr Over(POINT p) { return WindowFromPoint(p); }
     public static IntPtr At(POINT p) { return GetAncestor(WindowFromPoint(p), 2); }
     public static string Title(IntPtr h) { var s = new StringBuilder(300); GetWindowText(h, s, 300); return s.ToString(); }
     public static string Class(IntPtr h) { var s = new StringBuilder(200); GetClassName(h, s, 200); return s.ToString(); }
+    public static readonly int Me = System.Diagnostics.Process.GetCurrentProcess().Id;
     public static int Pid(IntPtr h) { int p; GetWindowThreadProcessId(h, out p); return p; }
 
     public static string ExePath(int pid)
@@ -165,8 +168,19 @@ static class N
     public static string Wallpaper() { var s = new StringBuilder(300); SystemParametersInfo(0x73, 300, s, 0); return s.ToString(); }
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int v, int size);
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, int kind);
+    public static bool Unseen(IntPtr h, bool on) { return SetWindowDisplayAffinity(h, on ? 0x11 : 0); } // left out of pictures of the screen, still there for the eye
     public static void KeepInPeek(IntPtr h) { int yes = 1; DwmSetWindowAttribute(h, 12, ref yes, 4); } // stays visible while other windows turn to glass
 
+    public static void Round(IntPtr h) { int v = 2; DwmSetWindowAttribute(h, 33, ref v, 4); } // Windows 11 rounds the corners
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr p, int code);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr from, int[] to, IntPtr bytes, out IntPtr done);
+    // at once: Windows goes on calling the hooks while .NET shuts down, and that ended in a crash report every time
+    public static void End() { TerminateProcess(GetCurrentProcess(), 0); }
+    // false, instead of a crash of the whole program, when the memory is not there any more
+    public static bool Read(IntPtr from, int[] to, int count) { IntPtr n; return ReadProcessMemory(GetCurrentProcess(), from, to, (IntPtr)(count * 4L), out n); }
+    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
     [StructLayout(LayoutKind.Sequential)] public struct Placement { public int Size, Flags, Show; public POINT Min, Max; public RECT Normal; }
     [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
@@ -196,12 +210,12 @@ static class N
     }
 
     // top-down premultiplied BGRA pixels of a shell icon, or null
-    public static byte[] IconBits(string parsingName, int size, out int w, out int h)
+    public static byte[] IconBits(string parsingName, int size, out int w, out int h, int kind = 4) // 4: the icon, 0: a picture of what is in it if there is one, 8: only that
     {
         w = h = 0;
         Guid iid = typeof(IShellItemImageFactory).GUID; IShellItemImageFactory f;
         if (SHCreateItemFromParsingName(parsingName, IntPtr.Zero, ref iid, out f) != 0 || f == null) return null;
-        IntPtr hbm; int hr = f.GetImage(((long)size << 32) | (uint)size, 4, out hbm);
+        IntPtr hbm; int hr = f.GetImage(((long)size << 32) | (uint)size, kind, out hbm);
         Marshal.ReleaseComObject(f);
         if (hr != 0 || hbm == IntPtr.Zero) return null;
         try

@@ -13,11 +13,11 @@ using Windows.Devices.Radios;
 // One square in the Control Centre: the round button switches, the text opens its page (or switches too).
 class Tile
 {
-    public Border Root; public bool On; readonly Ellipse dot = new Ellipse(); readonly TextBlock sub; readonly Button knob; readonly string name;
+    public Border Root; public bool On; readonly Ellipse dot = new Ellipse(); readonly TextBlock sub, sign; readonly Button knob; readonly string name;
     public Tile(string glyph, string title, Action<Tile> toggle, Action page)
     {
         name = title; var icon = new Grid { Width = 30, Height = 30 }; icon.Children.Add(dot);
-        var g = Look.Glyph(glyph, 14); g.Foreground = Brushes.White; icon.Children.Add(g);
+        sign = Look.Glyph(glyph, 14); icon.Children.Add(sign);
         knob = Look.B(icon, () => { if (toggle != null) toggle(this); else page(); }, title); knob.Padding = new Thickness(8, 8, 4, 8);
         sub = Look.T("", 11, Look.Dim); var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; text.Children.Add(Look.T(title, 12.5)); text.Children.Add(sub);
         var row = new DockPanel(); if (page != null) { var c = Look.Glyph("\uE76C", 9); c.Foreground = Look.Dim; DockPanel.SetDock(c, Dock.Right); row.Children.Add(c); }
@@ -28,7 +28,7 @@ class Tile
     }
     public void Set(bool on, string text)
     {
-        On = on; sub.Text = text; sub.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible; dot.Fill = Look.C(on ? "#2F7CF6" : "#808A8A92");
+        On = on; sub.Text = text; sub.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible; dot.Fill = on ? Look.Key : Look.C("#808A8A92"); sign.Foreground = on ? Look.C(Look.OnKey) : Brushes.White;
         AutomationProperties.SetHelpText(knob, (on ? "On" : "Off") + (text == "" ? "" : ", " + text));
     }
 }
@@ -102,7 +102,7 @@ static class Center
         foreach (var m in new[] { new { g = "\uE892", k = (byte)0xB1, n = "Previous track" }, new { g = "\uE768", k = (byte)0xB3, n = "Play or pause" }, new { g = "\uE893", k = (byte)0xB0, n = "Next track" } })
         { byte k = m.k; var b = Look.B(Look.Glyph(m.g, 16), () => N.Keys(k), m.n); b.Padding = new Thickness(18, 8, 18, 8); media.Children.Add(b); }
         s.Children.Add(Gap(Look.ChipBox(18, media, new Thickness(0)))); s.Children.Add(note);
-        s.Children.Add(Row(null, Look.DarkIcons ? "Use light icons" : "Use dark icons", "", () => { Pop.Close(); Shell.Flip("dark icons", Look.DarkIcons); }, false));
+        s.Children.Add(Row(null, "Icon style\u2026", "", () => { Pop.Close(); Settings.Show("Appearance"); }, false));
     }
     static double F(Sys.Panel p) { return (p.Now - p.Min) / (double)(p.Max - p.Min); }
     static async Task SpotState(Tile t) { var v = await Task.Run(() => Sys.Hotspot()); t.Set(v == true, v == null ? "Not available" : v == true ? await Task.Run(() => Sys.HotspotInfo()) : "Off"); }

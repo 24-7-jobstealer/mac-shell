@@ -16,7 +16,9 @@ class App
     public bool CanStart { get { return Exe != "" || Aumid != ""; } } // false for a tool living inside a shared host program
     public void Start()
     {
-        try { Process.Start(new ProcessStartInfo(Launch) { UseShellExecute = true }); }
+        // started by its app name, File Explorer does nothing while it has a window open
+        string what = Launch.EndsWith("\\Microsoft.Windows.Explorer", StringComparison.OrdinalIgnoreCase) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe") : Launch;
+        try { Process.Start(new ProcessStartInfo(what) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception e) { if (e.NativeErrorCode != 1223) Shell.Say("Could not open " + Name + ".\n" + e.Message); } // 1223: the user said no to the admin prompt
         catch (FileNotFoundException e) { Shell.Say("Could not open " + Name + ".\n" + e.Message); }
     }
@@ -70,12 +72,14 @@ static class Apps
                         if (!File.Exists(exe) || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || exe.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase) || Helper.IsMatch(exe)) continue;
                         if (!list.Any(a => a.Exe.Equals(exe, StringComparison.OrdinalIgnoreCase))) AddNew(list, FromExe(exe));
                     }
+        string own = System.Reflection.Assembly.GetExecutingAssembly().Location; list.RemoveAll(a => a.Exe.Equals(own, StringComparison.OrdinalIgnoreCase) || a.Name == Shell.Name); list.Add(new App { Name = Shell.Name, Launch = own, Exe = own }); // opening it shows the settings
         All = list.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     // newly installed apps show up the next time search opens
     public static void Reload() { if (next == null || next.Status != DispatcherOperationStatus.Pending) next = Loader().BeginInvoke((Action)(() => { try { Load(); } catch (Exception e) { Shell.Log(e); } })); }
     public static void First() { Loader().Invoke(Load); }
+    public static void Background(Action a) { Loader().BeginInvoke((Action)(() => { try { a(); } catch (Exception e) { Shell.Log(e); } })); }
 
     // one lasting thread for all of it: Windows shares parts of these lists between threads, and they stop working everywhere once the thread that made them ends
     static Dispatcher loader; static DispatcherOperation next;
@@ -145,11 +149,11 @@ static class Apps
     // front to back
     public static List<Win> Windows()
     {
-        var res = new List<Win>(); int me = Process.GetCurrentProcess().Id;
+        var res = new List<Win>(); int me = N.Me;
         N.EnumWindows((h, l) =>
         {
             int pid = N.Pid(h);
-            if (pid == me || !N.IsAppWindow(h)) return true;
+            if (pid == me && h != Settings.H || !N.IsAppWindow(h)) return true;
             string t = N.Title(h); Win w;
             if (!known.TryGetValue(h, out w) || w.Pid != pid)
                 
@@ -173,8 +177,11 @@ static class Apps
     }
     public static int Score(string name, string q)
     {
-        int i = name.IndexOf(q, StringComparison.CurrentCultureIgnoreCase);
-        return i < 0 ? 0 : i == 0 ? 3 : name[i - 1] == ' ' ? 2 : 1;
+        int i = name.IndexOf(q, StringComparison.CurrentCultureIgnoreCase); if (i >= 0) return i == 0 ? 3 : name[i - 1] == ' ' ? 2 : 1;
+        if (q.IndexOf(' ') > 0 && name.StartsWith(q.Replace(" ", ""), StringComparison.CurrentCultureIgnoreCase)) return 2; // "one drive" finds OneDrive
+        var parts = name.Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries); var typed = q.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        if (typed.Length > 1) return typed.All(t => parts.Any(p => p.StartsWith(t, StringComparison.CurrentCultureIgnoreCase))) ? 2 : 0; // "visual code" finds Visual Studio Code
+        return q.Length > 1 && string.Concat(parts.Select(p => p[0])).StartsWith(q, StringComparison.CurrentCultureIgnoreCase) ? 1 : 0; // and so does "vsc"
     }
 
     // icons load one at a time on a background thread, then `done` runs on the UI thread
@@ -185,7 +192,27 @@ static class Apps
         Icon ic;
         lock (icons) if (icons.TryGetValue(parsingName, out ic)) { done(ic); return; }
         var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-        jobs.Add(() => { var r = LoadIcon(parsingName); ui.BeginInvoke((Action)(() => done(r))); });
+        Work(() => { var r = LoadIcon(parsingName); ui.BeginInvoke((Action)(() => done(r))); });
+    }
+
+    public static BitmapSource Picture(string path, int size, int kind)
+    {
+        int w, h; var px = N.IconBits(path, size, out w, out h, kind); if (px == null) return null;
+        bool clear = true; for (int i = 3; i < px.Length && clear; i += 4) clear = px[i] == 0; if (clear) for (int i = 3; i < px.Length; i += 4) px[i] = 255; // some pictures come without transparency
+        var s = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, px, w * 4); s.Freeze(); return s;
+    }
+    // a small picture of what is in a file, in the background. Not kept: files change
+    public static void Thumb(string path, int size, Action<BitmapSource> done, Func<bool> wanted = null)
+    {
+        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher; Work(() => { if (wanted != null && !wanted()) return; /* a folder: its icon, as some of their little pictures come with a white square behind them */ var p = Picture(path, size, Directory.Exists(path) ? 4 : 8) ?? Plain(path, size); if (p != null) ui.BeginInvoke((Action)(() => done(p))); });
+    }
+    static BitmapSource Plain(string path, int size)
+    {
+        int w, h; foreach (int n in new[] { size, 48, 32 }) { var px = N.IconBits(path, n, out w, out h); if (px == null) return null; if (!Framed(px, w, h)) return Picture(path, n, 4); } return null;
+    }
+    public static void Work(Action a)
+    {
+        jobs.Add(a);
         if (worker == null) { worker = new Thread(() => { foreach (var j in jobs.GetConsumingEnumerable()) try { j(); } catch (Exception e) { Shell.Log(e); } }) { IsBackground = true }; worker.SetApartmentState(ApartmentState.STA); worker.Start(); }
     }
 
@@ -194,12 +221,18 @@ static class Apps
         Icon ic;
         lock (icons) if (icons.TryGetValue(parsingName, out ic)) return ic;
         int w = 0, h = 0; byte[] px = null;
-        foreach (int size in new[] { 128, 48, 32 }) { px = N.IconBits(parsingName, size, out w, out h); if (px == null || !Framed(px, w, h)) break; }
+        if (parsingName == System.Reflection.Assembly.GetExecutingAssembly().Location) px = Own(out w, out h); // from inside the program: after an update Windows goes on showing the icon it remembers
+        else foreach (int size in new[] { 128, 48, 32 }) { px = N.IconBits(parsingName, size, out w, out h); if (px == null || !Framed(px, w, h)) break; }
         ic = px == null ? new Icon() : Analyse(px, w, h);
-        lock (icons) if (!parsingName.Contains("RecycleBin")) icons[parsingName] = ic; // the bin icon changes when it fills up
+        lock (icons) icons[parsingName] = ic;
         return ic;
     }
 
+    static byte[] Own(out int w, out int h)
+    {
+        var f = new FormatConvertedBitmap(BitmapDecoder.Create(System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("icon"), BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames.First(x => x.PixelWidth == 128), PixelFormats.Pbgra32, null, 0);
+        w = h = 128; var px = new byte[w * h * 4]; f.CopyPixels(px, w * 4, 0); return px;
+    }
     // Windows draws a thin box around an icon that is much smaller than asked for; a smaller size comes without it
     public static bool Framed(byte[] px, int w, int h)
     {
@@ -224,7 +257,7 @@ static class Apps
         side = Math.Min(side, Math.Min(w, h));
         l = Math.Max(0, Math.Min(w - side, l - (side - (r - l + 1)) / 2)); t = Math.Max(0, Math.Min(h - side, t - (side - (b - t + 1)) / 2));
         Func<double, double, bool> solid = (fx, fy) => px[((t + (int)(fy * (side - 1))) * w + l + (int)(fx * (side - 1))) * 4 + 3] > 240;
-        bool full = solid(.08, .08) && solid(.92, .08) && solid(.08, .92) && solid(.92, .92) && solid(.5, .01) && solid(.01, .5) && solid(.99, .5) && solid(.5, .99);
+        bool full = solid(.09, .09) && solid(.91, .09) && solid(.09, .91) && solid(.91, .91) && solid(.5, .025) && solid(.025, .5) && solid(.975, .5) && solid(.5, .975);
         var src = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, px, w * 4);
         var crop = new CroppedBitmap(src, new System.Windows.Int32Rect(l, t, side, side)); crop.Freeze();
         var ic = new Icon { Src = crop, Full = full, Light = lum / n > 225 };

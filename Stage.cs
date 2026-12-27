@@ -47,11 +47,12 @@ static class Stage
     const int Signal = 0xE8; // a key that does not exist: pressed with Alt it reaches us as a hotkey, and Windows lets a hotkey's owner bring windows to the front
     static readonly KeyProc onKey = OnKey; static Thread keys; static volatile bool open, early; static int pending; static Dispatcher ui;
 
+    static IntPtr heard; static bool mine, tapMine; // the window that gets the hotkeys, and whether Windows gave them to us
     public static void Listen(IntPtr h)
     {
-        On = Opt.Get("stage manager", true) && N.RegisterHotKey(h, 3, 1, Signal) && N.RegisterHotKey(h, 4, 5, Signal);
-        WinKey = Opt.Get("windows key search", true) && N.RegisterHotKey(h, 5, 8, Signal);
-        if (!On && !WinKey || keys != null) return;
+        if (h != heard) { heard = h; mine = N.RegisterHotKey(h, 3, 1, Signal) && N.RegisterHotKey(h, 4, 5, Signal); tapMine = N.RegisterHotKey(h, 5, 8, Signal); }
+        On = Opt.Get("stage manager", true) && mine; WinKey = Opt.Get("windows key search", true) && tapMine;
+        Volume.Listen(); Quick.Listen(); if (!On && !WinKey && !Volume.On && !Quick.On || keys != null) return;
         ui = Dispatcher.CurrentDispatcher;
         keys = new Thread(() => { if (SetWindowsHookEx(13, onKey, GetModuleHandle(null), 0) == IntPtr.Zero) { On = WinKey = false; Shell.Log(new System.ComponentModel.Win32Exception()); return; } System.Windows.Forms.Application.Run(); }) { IsBackground = true, Priority = ThreadPriority.Highest };
         keys.Start();
@@ -60,6 +61,7 @@ static class Stage
     static bool Down(int vk) { return GetAsyncKeyState(vk) < 0; }
     static void Later(Action a) { ui.BeginInvoke(a); }
 
+    static int eaten, typed = Environment.TickCount - 10000; // eaten: the key whose release must not get through either
     // true when the Windows key comes up again with no other key pressed in between
     static bool tap;
     public static bool Tapped(int vk, bool up, bool repeat, bool held)
@@ -71,6 +73,21 @@ static class Stage
 
     static IntPtr OnKey(int code, IntPtr w, IntPtr l)
     {
+        if (code == 0 && (Quick.On || Quick.Open))
+        {
+            int k = Marshal.ReadInt32(l); bool up = (Marshal.ReadInt32(l, 8) & 0x80) != 0;
+            if (k == 0x20 || k == 0x1B) // Space opens and closes the preview, Esc closes it
+            {
+                if (up) { if (eaten == k) { eaten = 0; return (IntPtr)1; } }
+                else if (eaten == k) return (IntPtr)1; // held down
+                else if (Quick.Open || k == 0x20 && Environment.TickCount - typed > 900 && !Down(0x10) && !Down(0x11) && !Down(0x12) && !Down(0x5B) && Quick.Ready()) { eaten = k; if (Quick.Open) Later(Quick.Close); else Later(Quick.Toggle); return (IntPtr)1; }
+            }
+            else if (!up) { if (k == 0x0D && Quick.Open) Later(Quick.Close); if (k >= 0x30 && k <= 0x5A || k >= 0x60 && k <= 0x6F || k >= 0xBA) { typed = Environment.TickCount; Quick.Keyed(); } else if (k >= 0x21 && k <= 0x28) Quick.Keyed(); } // a name typed to jump to a file may have spaces in it
+        }
+        if (code == 0 && Volume.On)
+        {
+            int k = Marshal.ReadInt32(l); if (k >= 0xAD && k <= 0xAF && !ExclusiveGame()) { if ((Marshal.ReadInt32(l, 8) & 0x80) == 0) Later(() => Volume.Key(k)); return (IntPtr)1; }
+        }
         if (code == 0 && WinKey)
         {
             int k = Marshal.ReadInt32(l);
@@ -105,10 +122,11 @@ static class Stage
         var here = from == IntPtr.Zero || kind == "Progman" || kind == "WorkerW" ? System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(p.X, p.Y)) : System.Windows.Forms.Screen.FromHandle(from);
         Tidy(); var all = Apps.Windows();
         if (all.Any(x => x.H == from)) Used(from);
-        var list = all.Where(x => System.Windows.Forms.Screen.FromHandle(x.H).DeviceName == here.DeviceName).OrderBy(x => Age(x.H)).ToList(); if (list.Count == 0) { open = false; return; } // last used first; the ones not used since Mac Shell started keep Windows' order
+        var list = all.Where(x => System.Windows.Forms.Screen.FromHandle(x.H).DeviceName == here.DeviceName).OrderBy(x => Age(x.H)).ToList(); if (list.Count == 0) { open = false; return; } // last used first; the ones not used since MacShell started keep Windows' order
         sel = Next(list[0].H == from ? 0 : back ? 0 : -1, (back ? -1 : 1) + pending, list.Count); pending = 0;
         if (early) { early = open = false; Shell.Raise(list[sel].H); return; } // a quick tap goes straight to the last window
         double z = Shell.Scale; var s = new Rect(here.Bounds.X / z, here.Bounds.Y / z, here.Bounds.Width / z, here.Bounds.Height / z);
+        rest = p; moved = false;
         // waits off screen for a moment, so a quick tap does not flash
         var v = win = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Background = Brushes.Black, ShowInTaskbar = false, Topmost = true, Title = "Window switcher", Left = -32000, Top = s.Y, Width = s.Width, Height = s.Height, Content = Body(list, s.Width, s.Height) };
         v.Deactivated += (o, e) => { if (win == v) { win = null; open = false; v.Close(); } }; v.Closing += (o, e) => { if (win == v) win = null; };
@@ -122,7 +140,14 @@ static class Stage
         }
     }
 
-    static void Move(int step) { if (win == null) { pending += step; return; } sel = Next(sel, step, cards.Count); Paint(); }
+    static void Move(int step) { if (win == null) { pending += step; return; } sel = Next(sel, step, cards.Count); N.GetCursorPos(out rest); moved = false; Paint(); }
+    // pointing at a card selects it, but only once the mouse really moves: one that lies still, or is bumped, must not take the choice away from the keys
+    static POINT rest; static bool moved;
+    static void Aim(Card c)
+    {
+        POINT p; N.GetCursorPos(out p); if (!moved && Math.Abs(p.X - rest.X) + Math.Abs(p.Y - rest.Y) < 8) return;
+        moved = true; int i = cards.IndexOf(c); if (i >= 0 && i != sel) { sel = i; Paint(); }
+    }
     static void Pick(int i) { if (win == null || i < 0) return; IntPtr h = cards[i].W.H; var v = win; win = null; open = false; Shell.Raise(h); v.Close(); } // raise first: only the program in front may choose what comes next
     static void Cancel() { var v = win; if (v == null) return; win = null; N.SetForegroundWindow(from); v.Close(); }
 
@@ -138,13 +163,13 @@ static class Stage
             var g = new Grid { Width = wide, Height = high, Background = Brushes.Transparent }; g.Children.Add(Tilt(c.Face));
             var icon = Look.Tile(c.W.App.Launch, c.W.App.Name); icon.Width = icon.Height = high * .27; icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Bottom; g.Children.Add(icon);
             var b = Look.B(g, () => Pick(cards.IndexOf(c)), c.W.App.Name + ", " + c.W.Title); b.Template = Lights.Bare; b.Focusable = false; b.Cursor = Cursors.Hand;
-            var cell = new Grid { Margin = new Thickness(0, 12, 24, 12), RenderTransform = c.Size, RenderTransformOrigin = new Point(.5, .5) }; cell.Children.Add(b); side.Children.Add(cell);
+            var cell = new Grid { Margin = new Thickness(0, 12, 24, 12), RenderTransform = c.Size, RenderTransformOrigin = new Point(.5, .5) }; cell.Children.Add(b); side.Children.Add(cell); cell.MouseMove += (s, e) => Aim(c);
             var cross = Cross(() => Quit(c, () => Drop(c, side, cell), () => Pick(cards.IndexOf(c))), c.W.Title); cross.Margin = new Thickness(0, high * .08 - 10, wide * .117 - 10, 0); cell.Children.Add(cross); // on the tilted picture's far corner
         }
         big = new Border { CornerRadius = new CornerRadius(14), HorizontalAlignment = HorizontalAlignment.Center, Effect = Look.Shadow(40, .6) }; bigIcon = new ContentControl { Width = 30, Height = 30, Margin = new Thickness(0, 0, 10, 0) }; bigText = Look.T("", 17, Brushes.White, true); bigText.MaxWidth = room.Width - 60;
         var name = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 22, 0, 0) }; name.Children.Add(bigIcon); name.Children.Add(bigText);
         var middle = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(strip + 24, 0, 0, 0) }; middle.Children.Add(big); middle.Children.Add(name);
-        var root = new Grid { Width = w, Height = h, Background = new ImageBrush(Look.Sharp) { Stretch = Stretch.UniformToFill } };
+        var root = new Grid { UseLayoutRounding = true, Width = w, Height = h, Background = new ImageBrush(Look.Sharp) { Stretch = Stretch.UniformToFill } };
         root.Children.Add(new Border { Background = Look.C("#66000000") }); root.Children.Add(middle); root.Children.Add(side); Paint(); return root;
     }
 
@@ -195,9 +220,10 @@ static class Stage
 
     static void Paint()
     {
+        var accent = Opt.Text("accent", "") == "" ? Look.Accent : Look.Key;
         for (int i = 0; i < cards.Count; i++)
         {
-            cards[i].Face.BorderBrush = i == sel ? Look.C("#4C8DFF") : Look.C("#40FFFFFF"); var a = new DoubleAnimation(i == sel ? 1.1 : 1, TimeSpan.FromSeconds(.12));
+            cards[i].Face.BorderBrush = i == sel ? accent : Look.C("#40FFFFFF"); var a = new DoubleAnimation(i == sel ? 1.1 : 1, TimeSpan.FromSeconds(.12));
             cards[i].Size.BeginAnimation(ScaleTransform.ScaleXProperty, a); cards[i].Size.BeginAnimation(ScaleTransform.ScaleYProperty, a);
         }
         Center();
@@ -205,7 +231,7 @@ static class Stage
 
     static void Center()
     {
-        Win w = cards[sel].W; BitmapSource pic; Pics.TryGetValue(w.H, out pic); double pw = pic == null ? 640 : pic.PixelWidth, ph = pic == null ? 400 : pic.PixelHeight, z = Math.Min(pic == null ? 1 : 1.5, Math.Min(room.Width / pw, room.Height / ph));
+        Win w = cards[sel].W; BitmapSource pic; Pics.TryGetValue(w.H, out pic); double pw = pic == null ? 640 : pic.PixelWidth, ph = pic == null ? 400 : pic.PixelHeight, z = Math.Min(1, Math.Min(room.Width / pw, room.Height / ph));
         big.Width = pw * z; big.Height = ph * z; big.Background = pic == null ? Blank : new ImageBrush(pic); big.Child = null; RenderOptions.SetBitmapScalingMode(big, BitmapScalingMode.HighQuality);
         if (pic == null) { var i = Look.Tile(w.App.Launch, w.App.Name); i.Width = i.Height = 130; big.Child = i; }
         bigIcon.Content = Look.Tile(w.App.Launch, w.App.Name); bigText.Text = w.Title;
@@ -218,19 +244,20 @@ static class Stage
     // takes a new picture in the background and puts it on the card, if it is still wanted by then
     public static void Shoot(Card c, Func<bool> wanted, Action then)
     {
-        if (N.IsIconic(c.W.H)) return; var ui = Dispatcher.CurrentDispatcher;
-        Task.Run(() => { var pic = Photo(c.W.H); if (pic != null) ui.BeginInvoke((Action)(() => { if (!wanted()) return; Pics[c.W.H] = pic; Dress(c); then(); })); });
+        if (N.IsIconic(c.W.H)) return; var ui = Dispatcher.CurrentDispatcher; double k = Shell.Scale; var fit = room.Width > 0 ? room : new System.Windows.Size(Look.W - 414, Look.H - 190); // the big preview's room, or about that much before it was ever open
+        Task.Run(() => { var pic = Photo(c.W.H, fit.Width * k, fit.Height * k); if (pic != null) ui.BeginInvoke((Action)(() => { if (!wanted()) return; Pics[c.W.H] = pic; Dress(c); then(); })); });
     }
-    public static BitmapSource Photo(IntPtr h)
+    // no larger than it will be shown: a picture that is scaled only once, straight to its final size, stays sharp
+    public static BitmapSource Photo(IntPtr h, double maxW, double maxH)
     {
         if (IsHungAppWindow(h)) return null; // it would never answer
         RECT o, b = N.Bounds(h); N.GetWindowRect(h, out o); int w = b.R - b.L, t = b.B - b.T; if (w < 40 || t < 40) return null;
-        double z = Math.Min(1, 1200.0 / w); int sw = (int)(w * z), st = Math.Max(1, (int)(t * z));
+        double z = Math.Min(1, Math.Min(maxW / w, maxH / t)); int sw = (int)(w * z), st = Math.Max(1, (int)(t * z));
         using (var full = new Bitmap(o.R - o.L, o.B - o.T, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
         using (var small = new Bitmap(sw, st, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
         {
             using (var g = Graphics.FromImage(full)) { IntPtr dc = g.GetHdc(); bool ok = PrintWindow(h, dc, 2); g.ReleaseHdc(dc); if (!ok) return null; }
-            using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.DrawImage(full, new Rectangle(0, 0, sw, st), new Rectangle(b.L - o.L, b.T - o.T, w, t), GraphicsUnit.Pixel); }
+            using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.DrawImage(full, new Rectangle(0, 0, sw, st), new Rectangle(b.L - o.L, b.T - o.T, w, t), GraphicsUnit.Pixel); }
             var d = small.LockBits(new Rectangle(0, 0, sw, st), ImageLockMode.ReadOnly, small.PixelFormat);
             var px = new int[sw * st]; Marshal.Copy(d.Scan0, px, 0, px.Length); small.UnlockBits(d);
             bool same = true; for (int i = 0; i < px.Length && same; i += 97) same = (px[i] & 0xFFFFFF) == (px[0] & 0xFFFFFF); if (same) return null; // some windows refuse and come out empty

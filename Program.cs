@@ -12,20 +12,20 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
-[assembly: System.Reflection.AssemblyTitle("Mac Shell")]
+[assembly: System.Reflection.AssemblyTitle("MacShell")]
 
 static class Shell
 {
-    static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
+    public const string Version = "2.0", Name = "MacShell"; static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
     static readonly List<Overlay> bars = new List<Overlay>();
     static Overlay dockWin; static Dock2 dock;
     static List<Win> wins = new List<Win>();
-    static string look, paper = ""; static int tick;
+    static string screens, look, docks, tops, rest, paper = ""; static int tick;
     public static IntPtr Active; // the user's window in front, never one of ours
 
     public static void Log(Exception e) { try { File.AppendAllText(Path.Combine(Dir, "error.log"), DateTime.Now + "  " + e + "\r\n"); } catch (IOException) { } }
-    public static void Say(string s) { MessageBox.Show(s, "Mac Shell", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly); }
-    public static bool Ask(string s) { return MessageBox.Show(s, "Mac Shell", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel, MessageBoxOptions.DefaultDesktopOnly) == MessageBoxResult.OK; }
+    public static void Say(string s) { MessageBox.Show(s, "MacShell", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly); }
+    public static bool Ask(string s) { return MessageBox.Show(s, "MacShell", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel, MessageBoxOptions.DefaultDesktopOnly) == MessageBoxResult.OK; }
 
     // file names as arguments; a drive such as C:\ needs its last backslash doubled
     public static string Quote(string[] files) { return string.Join(" ", files.Select(f => "\"" + f + (f.EndsWith("\\") ? "\\" : "") + "\"")); }
@@ -48,14 +48,15 @@ static class Shell
         bool first;
         using (var one = new Mutex(true, "MacShell.SingleInstance", out first))
         {
-            if (!first) { Say("Mac Shell is already running."); return 1; }
+            if (!first) { IntPtr there = N.FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, "Menu bar"); if (there == IntPtr.Zero) Say("MacShell is already running."); else { N.AllowSetForegroundWindow(-1); N.PostMessage(there, 0x312, (IntPtr)6, IntPtr.Zero); } return 1; } // opening it again shows the settings
+            Listed();
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            app.DispatcherUnhandledException += (s, e) => { Log(e.Exception); e.Handled = true; app.Shutdown(1); Say("Mac Shell hit a problem and closed. The details are in error.log."); };
+            app.DispatcherUnhandledException += (s, e) => { Log(e.Exception); e.Handled = true; app.Shutdown(1); Say("MacShell hit a problem and closed. The details are in error.log."); };
             app.SessionEnding += (s, e) => Quit();
             try
             {
-                Apps.First(); Apps.LoadPins();
-                Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--watch " + Process.GetCurrentProcess().Id) { UseShellExecute = false });
+                Apps.First(); Apps.LoadPins(); WinSettings.Load();
+                Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--watch " + N.Me) { UseShellExecute = false });
                 Taskbar.Hide();
                 Build(); AddTray();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => app.Dispatcher.BeginInvoke((Action)Refresh);
@@ -63,8 +64,9 @@ static class Shell
                 var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) }; t.Tick += (s, e) => Tick(); t.Start();
                 app.Run();
             }
-            catch (Exception e) { Log(e); Say("Mac Shell could not start.\n" + e.Message); }
+            catch (Exception e) { Log(e); Say("MacShell could not start.\n" + e.Message); }
             finally { PutBack(); }
+            N.End();
         }
         return 0;
     }
@@ -76,19 +78,49 @@ static class Shell
 
     static void Build()
     {
-        look = Look.Signature(); Look.Load(); MacButtons = Opt.Get("mac window buttons", true); Bar.Names.Clear(); Bar.Clocks.Clear();
-        foreach (Rect s in Screens())
-        {
-            var b = new Overlay(Bar.Build(s), s.X, s.Y, s.Width, Bar.Height, "Menu bar");
-            b.Show(); bars.Add(b); ((FrameworkElement)b.Content).RenderTransform = b.Slide;
-            if (HideBar) { b.Away = true; b.Slide.Y = -Bar.Height; } else Strip(b, 0);
-        }
-        dock = new Dock2(); dock.Update(wins);
-        dockWin = new Overlay(dock.Root, 0, Look.H - Dock2.WinH, Look.W, Dock2.WinH, "Dock"); dockWin.Show();
-        if (!Taskbar.UserHides) Strip(dockWin, 0); // a dock that stays gets its own space, so windows end above it
+        Look.Load(); Note();
+        foreach (Rect s in Screens()) { var b = new Overlay(new Grid(), s.X, s.Y, s.Width, 28, "Menu bar"); b.Show(); bars.Add(b); if (HideBar) { b.Away = true; b.Slide.Y = -60; } }
+        dockWin = new Overlay(new Grid(), 0, Look.H - Dock2.WinH, Look.W, Dock2.WinH, "Dock"); dockWin.Show();
+        FillBars(); FillDock(wins.Count + Apps.Pins.Count); Reserve();
         IntPtr h = bars[0].H; HwndSource.FromHwnd(h).AddHook(Hotkeys);
-        N.RegisterHotKey(h, 1, 3, 0x51); if (!N.RegisterHotKey(h, 2, 9, 0x20)) Log(new Exception("Win+Alt+Space is taken by another app, so search only opens with a click")); Stage.Listen(h); // Ctrl+Alt+Q, Win+Alt+Space (Claude uses Ctrl+Alt+Space)
-        tick = 0; standing = ""; Tick();
+        N.RegisterHotKey(h, 1, 3, 0x51); if (!N.RegisterHotKey(h, 2, 9, 0x20)) Log(new Exception("Win+Alt+Space is taken by another app, so search only opens with a click")); Stage.Listen(h); Banner.Listen(); // Ctrl+Alt+Q, Win+Alt+Space (Claude uses Ctrl+Alt+Space)
+        tick = 0; Tick();
+    }
+    // what everything on the screen was last drawn from
+    static void Note()
+    {
+        screens = Look.ScreensNow(); look = Look.Signature(); docks = Opt.Some("dock ", "hide dock", "windows under dock", "dark icons"); tops = Opt.Some("bar ", "hide menu bar"); rest = Opt.All;
+        MacButtons = Opt.Get("mac window buttons", true); under = Opt.Get("windows under dock", false);
+    }
+    // the windows of the bars and the dock stay and only get new contents, so nothing else on the screen moves
+    static void FillBars()
+    {
+        Bar.Forget(); Bar.Measure(); int i = 0;
+        foreach (Rect s in Screens()) { if (i == bars.Count) break; var b = bars[i++]; var c = Bar.Build(s); c.RenderTransform = b.Slide; b.Height = Bar.Height; b.Content = c; }
+    }
+    static void FillDock(int icons)
+    {
+        if (dock != null) dock.End(); Dock2.Measure(icons); dock = new Dock2(); dock.Update(wins); dockWin.Top = Look.H - Dock2.WinH; dockWin.Height = Dock2.WinH; dockWin.Content = dock.Root; standing = "";
+        if (!Taskbar.UserHides && under) dock.Float();
+    }
+    static bool resizing;
+    public static void Resize(int icons) { if (resizing) return; resizing = true; Application.Current.Dispatcher.BeginInvoke((Action)(() => { resizing = false; if (back || dockWin == null) return; FillDock(icons); ReserveSoon(); })); } // icons came or went and the dock no longer fits
+
+    // the room at the edges that windows keep free. Every change makes Windows move them all, so while a slider is being dragged this waits
+    static readonly Dictionary<IntPtr, double> kept = new Dictionary<IntPtr, double>(); static DispatcherTimer settle;
+    static void Reserve()
+    {
+        foreach (var b in bars) Reserve(b, HideBar ? 0 : Bar.Height); Reserve(dockWin, Taskbar.UserHides || under ? 0 : Dock2.Strip); // a dock that stays gets its own space, so windows end above it, unless they may go under
+    }
+    static void Reserve(Overlay b, double size)
+    {
+        double had; kept.TryGetValue(b.H, out had); if (had == size) return;
+        if (size == 0) { Strip(b, 1); kept.Remove(b.H); } else { Strip(b, had == 0 ? 0 : 3); kept[b.H] = size; }
+    }
+    static void ReserveSoon()
+    {
+        if (settle == null) { settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) }; settle.Tick += (s, e) => { settle.Stop(); if (!back && dockWin != null) Reserve(); }; }
+        settle.Stop(); settle.Start();
     }
 
     static System.Windows.Forms.NotifyIcon tray;
@@ -102,39 +134,58 @@ static class Shell
         }
         // a plain Windows menu, so quitting works even if the rest of the app misbehaves
         var switches = Switches().Select(i => new System.Windows.Forms.MenuItem(i.Text, (s, e) => { Switches().First(x => x.Text == i.Text).Do(); Refresh(); })).ToArray();
-        var menu = new System.Windows.Forms.ContextMenu(new[] { new System.Windows.Forms.MenuItem("Search", (s, e) => Pop.Search()), new System.Windows.Forms.MenuItem("-") }.Concat(switches).Concat(new[] { new System.Windows.Forms.MenuItem("-"), new System.Windows.Forms.MenuItem("Quit Mac Shell", (s, e) => Quit()) }).ToArray());
+        var menu = new System.Windows.Forms.ContextMenu(new[] { new System.Windows.Forms.MenuItem("Settings\u2026", (s, e) => Settings.Show()), new System.Windows.Forms.MenuItem("Search", (s, e) => Pop.Search()), new System.Windows.Forms.MenuItem("-") }.Concat(switches).Concat(new[] { new System.Windows.Forms.MenuItem("-"), new System.Windows.Forms.MenuItem("Quit MacShell", (s, e) => Quit()) }).ToArray());
         menu.Popup += (s, e) => { foreach (var x in Switches().Zip(switches, (i, m) => new { i, m })) x.m.Checked = x.i.On; };
-        tray = new System.Windows.Forms.NotifyIcon { Icon = System.Drawing.Icon.FromHandle(bmp.GetHicon()), Text = "Mac Shell", ContextMenu = menu, Visible = true };
+        System.Drawing.Icon own = null; try { own = System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location); } catch (ArgumentException) { }
+        tray = new System.Windows.Forms.NotifyIcon { Icon = own ?? System.Drawing.Icon.FromHandle(bmp.GetHicon()), Text = "MacShell", ContextMenu = menu, Visible = true };
         var show = typeof(System.Windows.Forms.NotifyIcon).GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         tray.MouseUp += (s, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) show.Invoke(tray, null); }; // left click opens it too
     }
 
     static bool HideBar { get { return Opt.Get("hide menu bar", false); } }
-    public static bool MacButtons;
+    public static bool MacButtons; static bool under;
     public static void Flip(string name, bool now) { Opt.Set(name, !now); Refresh(); }
     static IEnumerable<Item> Switches()
     {
+        bool hides = Taskbar.UserHides, goes = Opt.Get("windows under dock", false); // read now, so ticking both in one go works in any order
         return new[] {
-            new Item { Text = "Automatically Hide Dock", On = Taskbar.UserHides, Do = () => Opt.Set("hide dock", !Taskbar.UserHides) },
+            new Item { Text = "Automatically Hide Dock", On = hides, Do = () => Opt.Set("hide dock", !hides) },
+            new Item { Text = "Let Windows Go Under Dock", On = goes, Do = () => { Opt.Set("windows under dock", !goes); if (!goes) Opt.Set("hide dock", false); } }, // means a dock that stays
             new Item { Text = "Automatically Hide Menu Bar", On = HideBar, Do = () => Opt.Set("hide menu bar", !HideBar) },
             new Item { Text = "Mac Window Buttons", On = MacButtons, Do = () => Opt.Set("mac window buttons", !MacButtons) },
             new Item { Text = "Stage Manager for Alt+Tab", On = Opt.Get("stage manager", true), Do = () => Opt.Set("stage manager", !Opt.Get("stage manager", true)) },
+            new Item { Text = "Mac Notification Pop-ups", On = Opt.Get("mac popups", true), Do = () => Opt.Set("mac popups", !Opt.Get("mac popups", true)) },
             new Item { Text = "Windows Key Opens Search", On = Opt.Get("windows key search", true), Do = () => Opt.Set("windows key search", !Opt.Get("windows key search", true)) },
-            new Item { Text = "Dark Icons", On = Look.DarkIcons, Do = () => Opt.Set("dark icons", !Look.DarkIcons) },
-            new Item { Text = "Start with Windows", On = File.Exists(StartupLink), Do = ToggleStartup } }.Select(i => { i.Switch = true; return i; }).ToList();
+            new Item { Text = "Dark Icons", On = Look.DarkIcons, Do = () => Opt.Put("icon style", Look.DarkIcons ? "default" : "dark") },
+            new Item { Text = "Start with Windows", On = AutoStart, Do = () => AutoStart = !AutoStart } }.Select(i => { i.Switch = true; return i; }).ToList();
     }
 
     public static void Refresh()
     {
-        if (look == Look.Signature() || dockWin == null) return;
-        Pop.Close(); Lights.Clear(); foreach (var b in bars) { Strip(b, 1); b.Close(); } bars.Clear(); Strip(dockWin, 1); dockWin.Close();
-        Build();
+        if (dockWin == null || back) return; string s0 = screens, l0 = look, d0 = docks, t0 = tops, r0 = rest; bool buttons = MacButtons; Note();
+        if (s0 != screens)
+        {
+            Pop.Close(); Live.Rest(); Lights.Clear(); foreach (var b in bars) { Strip(b, 1); b.Close(); } bars.Clear(); Strip(dockWin, 1); dockWin.Close(); kept.Clear();
+            Build(); return;
+        }
+        bool all = l0 != look; if (!all && r0 == rest && d0 == docks && t0 == tops) return;
+        if (all) { Pop.Close(); Look.Load(); Settings.Redraw(); }
+        if (all || t0 != tops) FillBars(); if (all || d0 != docks) FillDock(dock.Items.Count);
+        bool circles = Lights.Changed(); if (all || buttons != MacButtons || circles) Lights.Clear(); if (circles && !all) Settings.Redraw();
+        Stage.Listen(bars[0].H); Banner.Listen(); ReserveSoon(); Tidy(); tick = 0;
+    }
+    // pictures live outside what .NET counts, so after many redraws it would let hundreds of megabytes lie around. Once nothing has changed for two seconds
+    static DispatcherTimer tidy;
+    public static void Tidy()
+    {
+        if (tidy == null) { tidy = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(2) }; tidy.Tick += (s, e) => { tidy.Stop(); System.Threading.Tasks.Task.Run(() => { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }); }; }
+        tidy.Stop(); tidy.Start();
     }
 
     // search takes the keyboard before it opens: what is typed meanwhile then waits for it, and typing elsewhere cannot make Windows refuse it the front
     static IntPtr Hotkeys(IntPtr h, int m, IntPtr w, IntPtr l, ref bool done)
     {
-        if (m == 0x312) { done = true; int id = (int)w; if (id == 1) Quit(); else if (id == 2 || id == 5) { if (!Pop.IsOpen) { Pop.From = N.GetForegroundWindow(); N.SetForegroundWindow(h); } Pop.Search(); } else Stage.Open(id == 4); }
+        if (m == 0x312) { done = true; int id = (int)w; if (id == 1) Quit(); else if (id == 6) Settings.Show(); else if (id == 2 || id == 5) { if (!Pop.IsOpen) { Pop.From = N.GetForegroundWindow(); N.SetForegroundWindow(h); } Pop.Search(); } else Stage.Open(id == 4); }
         return IntPtr.Zero;
     }
 
@@ -142,8 +193,8 @@ static class Shell
     static void Strip(Overlay b, int msg)
     {
         bool top = b != dockWin; var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = b.H, uCallbackMessage = 0x8001, uEdge = top ? 1 : 3 };
-        N.SHAppBarMessage(msg, ref d);
-        if (msg != 0) return;
+        if (msg != 3) N.SHAppBarMessage(msg, ref d); // 3: it has a strip already, only the size changes
+        if (msg == 1) return;
         double k = Scale; int size = (int)((top ? Bar.Height : Dock2.Strip) * k); d.rc = new RECT { L = (int)(b.Left * k), T = (int)(b.Top * k), R = (int)((b.Left + b.Width) * k), B = (int)((b.Top + b.Height) * k) };
         N.SHAppBarMessage(2, ref d); if (top) d.rc.B = d.rc.T + size; else d.rc.T = d.rc.B - size; N.SHAppBarMessage(3, ref d);
         if (top) N.SetWindowPos(b.H, (IntPtr)(-1), d.rc.L, d.rc.T, d.rc.R - d.rc.L, d.rc.B - d.rc.T, 0x10);
@@ -155,7 +206,7 @@ static class Shell
     {
         if (back) return;
         double k = Scale; IntPtr f = N.GetForegroundWindow();
-        bool ours = N.Pid(f) == Process.GetCurrentProcess().Id; string cls = N.Class(f);
+        bool ours = f != Settings.H && N.Pid(f) == N.Me; string cls = N.Class(f);
         bool desktop = cls == "Progman" || cls == "WorkerW" || f == IntPtr.Zero;
         bool system = cls == "Windows.UI.Core.CoreWindow" || cls == "XamlExplorerHostIslandWindow" || cls.StartsWith("Shell_") || cls.StartsWith("TopLevelWindowFor");
         if (!ours && !system) { Active = desktop ? IntPtr.Zero : f; Stage.Used(Active); }
@@ -164,28 +215,29 @@ static class Shell
 
         // step aside for fullscreen games and videos
         POINT p; N.GetCursorPos(out p); var m = new Point(p.X / k, p.Y / k); bool edge = false;
-        int i = 0; bool gameOnMain = false;
+        int i = 0; bool gameOnMain = false, full0 = false;
         foreach (Rect s in Screens())
         {
             bool full = Active != IntPtr.Zero && !N.IsIconic(Active) && Covers(a, s) && !(N.IsZoomed(Active) && (N.GetWindowLong(Active, -16) & 0xC00000) == 0xC00000); // maximized is not fullscreen
             if (i < bars.Count) { MenuBar(bars[i], s, m); Visible(bars[i++], !full); }
-            if (s.X == 0 && s.Y == 0) gameOnMain = full;
+            if (s.X == 0 && s.Y == 0) gameOnMain = full; if (full && s.Contains(m)) full0 = true;
             edge |= !full && m.X >= s.Left && m.X < s.Right && m.Y >= s.Bottom - 2 && m.Y <= s.Bottom;
         }
         Visible(dockWin, !gameOnMain);
 
+        Corners.Tick(p, !(full0 && Active != IntPtr.Zero));
         TaskbarHold(edge, p, system && !cls.StartsWith("Shell_"), cls.StartsWith("Shell_"));
 
         // with auto-hide on, the dock comes out at the bottom edge, above the Windows taskbar
         Rect area = dock.Area;
         double up = Taskbar.Raised((int)(Look.H * k)) / k; var reach = new Rect(area.X - 10, area.Y - up - 30, area.Width + 20, area.Height + up + 30);
         bool near = m.X >= 0 && m.X < Look.W && m.Y <= Look.H && (m.Y >= Look.H - Math.Max(2, up) || !dock.Hidden && reach.Contains(m));
-        bool hide = Taskbar.UserHides && !near && !Pop.IsOpen && !Peek.IsOpen && !dock.Dragging;
-        if (dock.Hidden && !hide && !gameOnMain) dock.SetBehind(Back.Screen(new Rect(0, Look.H - Dock2.WinH, Look.W, Dock2.WinH), 4) ?? Look.Clear);
+        bool hide = Taskbar.UserHides && !near && !Pop.IsOpen && !Peek.IsOpen && !dock.Dragging && !dock.Calling;
+        if (dock.Hidden && !hide && !gameOnMain) dock.SetBehind(Back.Screen(dock.Wide) ?? Look.Clear);
         dock.Place(hide, up);
-        if (!Taskbar.UserHides && !gameOnMain) Blend(k, up);
+        if (!Taskbar.UserHides && !under && !gameOnMain) Blend(k, up);
 
-        if (tick++ % 5 != 0) return;
+        if (tick++ % 5 != 0) return; if (Taskbar.UserHides || under) standing = "";
         if (!Taskbar.Shown) Taskbar.Conceal();
         string now = N.Wallpaper(); bool other = now != paper; paper = now; // the Settings app changes the wallpaper without telling anyone
         if (Taskbar.TurnedOff() || other) { Refresh(); return; }
@@ -195,16 +247,14 @@ static class Shell
     static bool On(System.Windows.Forms.Screen x, Rect s) { return x.Bounds.X / Scale == s.X && x.Bounds.Y / Scale == s.Y; }
     // the window each menu bar speaks for: the last used one that is showing on its own screen
     static Win Front(Rect s) { return wins.Where(w => !N.IsIconic(w.H) && On(System.Windows.Forms.Screen.FromHandle(w.H), s)).OrderBy(w => Stage.Age(w.H)).FirstOrDefault(); }
-    // with auto-hide on, the bar drops over whatever is there after a second at the top edge, and leaves with the pointer
+    // with auto-hide on, the bar drops over whatever is there at the top edge and leaves with the pointer, like the dock
     static void MenuBar(Overlay b, Rect s, Point m)
     {
-        DateTime now = DateTime.UtcNow; bool inside = m.X >= s.Left && m.X < s.Right && m.Y >= s.Top;
+        bool inside = m.X >= s.Left && m.X < s.Right && m.Y >= s.Top;
         bool want = !HideBar || (b.Away ? inside && m.Y <= s.Top + 1 : inside && m.Y < s.Top + Bar.Height + 4 || Pop.IsOpen);
-        if (want != b.Away) { b.Since = null; return; }
-        if (b.Since == null) b.Since = now;
-        if (now - b.Since < TimeSpan.FromSeconds(b.Away ? HideBar ? 1 : 0 : .25)) return;
-        b.Since = null; b.Away = !b.Away; if (!b.Away) { b.Topmost = false; b.Topmost = true; }
-        b.Slide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(b.Away ? -Bar.Height : 0, TimeSpan.FromSeconds(.25)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        if (want != b.Away) return;
+        b.Away = !b.Away; if (!b.Away) { b.Topmost = false; b.Topmost = true; }
+        b.Slide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(b.Away ? -Bar.Height : 0, TimeSpan.FromSeconds(.5)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
     }
 
     // the real taskbar comes out after the pointer has rested on the bottom edge for a while, and goes a second after the pointer has left it
@@ -227,7 +277,7 @@ static class Shell
         since = null; Taskbar.Conceal();
         if (focused && Active != IntPtr.Zero) N.SetForegroundWindow(Active);
     }
-    // which windows stand on the dock's strip, and what colours they end in
+    // which windows stand on the dock's strip, and the colour they mostly end in
     static string standing = "";
     static void Blend(double k, double up)
     {
@@ -239,12 +289,20 @@ static class Shell
         if (now == standing && tick % 5 != 0 || dock.Busy || Pop.IsOpen) return;
         for (int x = 20; x < w; x += 60) { IntPtr at = N.At(new POINT { X = x, Y = y - 4 }); if (!on.Any(o => o.H == at)) return; } // something floats over the edge: keep the last colours
         var raw = Back.Row(0, y - 4, w); if (raw == null) return;
-        if (standing == "" || last == null || !raw.SequenceEqual(last)) { last = raw; shown = Back.Broad(raw, 24); }
+        if (standing == "" || last == null || !raw.SequenceEqual(last)) { last = raw; main = Back.Most(raw, now == standing ? main : null); shown = new[] { Back.Neutral(main.Value) }; }
         standing = now; dock.Fill(shown, bar);
     }
-    static int[] last, shown;
+    static int[] last, shown; static int? main;
 
     static void Visible(Overlay o, bool v) { if (o.IsVisible == v) return; if (v) { o.Show(); o.Topmost = false; o.Topmost = true; } else o.Hide(); }
+
+    // asks windows to close. One that is still there a moment later wants something first, usually to save, and its icon in the dock jumps until the user looks
+    public static void Close(IEnumerable<Win> which)
+    {
+        var all = which.Select(w => w.H).ToList(); foreach (var h in all) Command(h, 0xF060);
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; t.Tick += (s, e) => { t.Stop(); if (dock != null) dock.Call(all.Where(Waits).ToList()); }; t.Start();
+    }
+    public static bool Waits(IntPtr h) { return N.IsAppWindow(h) && !N.InFront(h); }
 
     // Windows blocks normal apps from controlling admin windows, and that protection stays on
     public static void Command(IntPtr h, int cmd)
@@ -274,7 +332,7 @@ static class Shell
     {
         return new[] {
             R("About This PC", "ms-settings:about"), null,
-            R("System Settings\u2026", "ms-settings:"), R("Microsoft Store\u2026", "ms-windows-store:"), null,
+            I("MacShell Settings\u2026", () => Settings.Show()), R("Windows Settings\u2026", "ms-settings:"), R("Microsoft Store\u2026", "ms-windows-store:"), null,
             R("Force Quit (Task Manager)\u2026", "taskmgr.exe"), null,
             I("Sleep", () => N.SetSuspendState(false, false, false)),
             I("Restart\u2026", () => { if (Ask("Restart the PC now? Apps will ask you to save.")) Run("shutdown.exe", "/r /t 0"); }),
@@ -291,7 +349,7 @@ static class Shell
         return new[] {
             I("Hide " + mine.Name, () => group.ForEach(w => Command(w.H, 0xF020))),
             I("Hide Others", () => wins.Except(group).Where(w => !N.IsIconic(w.H)).ToList().ForEach(w => Command(w.H, 0xF020))), null,
-            I("Quit " + mine.Name, () => group.ForEach(w => Command(w.H, 0xF060)), "Alt+F4") };
+            I("Quit " + mine.Name, () => Close(group), "Alt+F4") };
     }
 
     public static IEnumerable<Item> GoMenu()
@@ -334,13 +392,17 @@ static class Shell
             if (i < Apps.Pins.Count - 1) l.Add(I("Move Right", () => Move(i, i + 1)));
         }
         else if (a.CanStart) l.Add(I("Keep in Dock", () => { Apps.Pins.Add(a); Pinned(); }));
-        if (it.Wins.Count > 0) { l.Add(null); l.Add(I("Quit", () => it.Wins.ForEach(w => Command(w.H, 0xF060)))); }
+        if (it.Wins.Count > 0) { l.Add(null); l.Add(I("Quit", () => Close(it.Wins))); }
         return l;
     }
     static void Move(int from, int to) { App a = Apps.Pins[from]; Apps.Pins.RemoveAt(from); Apps.Pins.Insert(to, a); Pinned(); }
+    public static void Arrange() { dock.Update(wins); }
     static void Pinned() { Apps.SavePins(); dock.Update(wins); }
 
-    static void Quit() { Pop.Close(); PutBack(); Application.Current.Shutdown(); }
+    public static void Leave() { Quit(); }
+    // the screen the pointer is on
+    public static Rect Under() { POINT p; N.GetCursorPos(out p); var m = new Point(p.X / Scale, p.Y / Scale); return Screens().Where(s => s.Contains(m)).DefaultIfEmpty(new Rect(0, 0, Look.W, Look.H)).First(); }
+    static void Quit() { Pop.Close(); PutBack(); N.End(); }
     static bool back;
     // done before closing: Windows then asks every program to answer, and waits long for one that is already shutting down
     static void PutBack()
@@ -351,11 +413,18 @@ static class Shell
     }
 
     static string StartupLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Mac Shell.lnk"); } }
-    static void ToggleStartup()
+    static string MenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk"); } }
+    public static bool AutoStart { get { return Linked(StartupLink); } set { Link(StartupLink, value); } }
+    // an entry in the Start menu makes it an app for Windows too
+    public static bool InMenu { get { return Linked(MenuLink); } set { Link(MenuLink, value); Opt.Set("start menu", value); } }
+    // added once; after that only the switch in the settings decides
+    static void Listed() { try { if (Opt.Text("start menu", "") == "") InMenu = true; } catch (Exception e) { Log(e); } }
+    // on only when it starts this very copy, not another one lying around
+    static bool Linked(string file) { if (!File.Exists(file)) return false; dynamic l = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(file); return string.Equals((string)l.TargetPath, System.Reflection.Assembly.GetExecutingAssembly().Location, StringComparison.OrdinalIgnoreCase); }
+    static void Link(string file, bool on)
     {
-        if (File.Exists(StartupLink)) { File.Delete(StartupLink); return; }
-        dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")); dynamic l = sh.CreateShortcut(StartupLink);
-        l.TargetPath = System.Reflection.Assembly.GetExecutingAssembly().Location; l.WorkingDirectory = Dir; l.Save();
+        if (!on) { if (Linked(file)) File.Delete(file); return; }
+        dynamic l = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(file); l.TargetPath = System.Reflection.Assembly.GetExecutingAssembly().Location; l.WorkingDirectory = Dir; l.Save();
     }
 
     // draws the real surfaces into PNG files without opening a window or touching the taskbar
@@ -364,7 +433,6 @@ static class Shell
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         Apps.Load(); Apps.LoadPins(); Look.Load(); wins = Apps.Windows();
         foreach (App a in Apps.All.Concat(wins.Select(w => w.App))) if (a.Launch != "") Apps.LoadIcon(a.Launch);
-        Apps.LoadIcon("shell:RecycleBinFolder");
         Func<UIElement[], Grid> scene = over =>
         {
             var g = new Grid { Width = Look.W, Height = Look.H, Background = new ImageBrush(Look.Sharp) };
@@ -407,19 +475,34 @@ static class Shell
         ok(Dock2.Layout(cells, line, 100, 200, 0, out from).SequenceEqual(cells) && from == 100, "a flat dock is unchanged");
         bool still = true; for (double x = 100; x <= 357; x += .5) { var l = Dock2.Layout(cells, line, 100, x, 1, out from); double r0 = 100, z0 = from; for (int c = 0; c < 5; c++) { if (x >= r0 && x < r0 + cells[c]) still &= Math.Abs(z0 + (x - r0) / cells[c] * l[c] - x) < .001; r0 += cells[c]; z0 += l[c]; } still &= l[3] == 17; }
         ok(still && Math.Abs(Dock2.Layout(cells, line, 100, 190, 1, out from)[1] - 60 * Dock2.Zoom) < .001, "the spot under the pointer stays put while the dock zooms");
-        var stripes = Enumerable.Repeat(1, 100).Concat(Enumerable.Repeat(200, 100)).ToArray(); var dirty = (int[])stripes.Clone(); dirty[30] = dirty[31] = 255; dirty[150] = 0;
-        ok(Back.Broad(dirty, 10).SequenceEqual(stripes), "the strip keeps broad areas and drops letters");
+        int page = unchecked((int)0xFF0C0D11), red = unchecked((int)0xFFB01010), white = -1; Func<int, int, int[]> mix = (a, b) => Enumerable.Range(0, 100).Select(i => i < a ? page : i < a + b ? red : white).ToArray();
+        ok(Back.Most(mix(55, 45), null) == page && Back.Most(mix(30, 60), page) == page && Back.Most(mix(30, 60), page + 0x010202) == page && Back.Most(mix(30, 60), null) == red && Back.Most(mix(5, 5), page) == white, "the strip takes the main colour and does not jump");
+        int calm = Back.Neutral(red); ok(Back.Neutral(page) == page && Back.Neutral(white) == white && (calm >> 16 & 255) - (calm & 255) <= 41 && (calm >> 16 & 255) > (calm & 255), "strong colours are toned down");
         ok(Apps.Family(@"C:\Program Files\WindowsApps\Claude_20.3155.1.0_x64__pzs8\app\claude.exe") == "Claude_pzs8" && Apps.Family(@"C:\Games\a_b\c.exe") == "", "a pinned Store app survives its updates");
         ok(Finder.IsType(".txt") && Finder.IsType(".7z") && !Finder.IsType("txt") && !Finder.IsType(".") && !Finder.IsType(".a b") && !Finder.IsType("..\\x"), "file types in search");
         ok(!Finder.Usable("") && !Finder.Usable(null) && !Finder.Usable("  ") && !Finder.Usable("a|b") && Finder.Usable(Dir), "search skips results without a real file");
         Stage.Used((IntPtr)1); Stage.Used((IntPtr)2); Stage.Used((IntPtr)1); Stage.Used(IntPtr.Zero); ok(Stage.Age((IntPtr)1) == 0 && Stage.Age((IntPtr)2) == 1 && Stage.Age((IntPtr)3) == int.MaxValue, "the switcher remembers what was used last");
         ok(Live.Same(new[] { 1, 2 }, new[] { 1, 2 }) && !Live.Same(new[] { 1, 2 }, new[] { 1, 3 }) && !Live.Same(new[] { 1 }, null) && !Live.Same(new[] { 1 }, new[] { 1, 2 }), "the glass notices changes behind it");
-        var soft = Live.Soften(Enumerable.Range(0, 80 * 40).Select(i => i % 80 < 40 ? 0xC86432 : 0x0A141E).ToArray(), 80, 40, new Rect(5, 6, 80, 40)); ok(soft.W == 20 && soft.H == 10 && soft.Px[0] == 0xC86432 && soft.Px[199] == 0x0A141E && (soft.Px[9] >> 16) < 0xC8 && (soft.Px[9] >> 16) > 0x0A, "the live blur");
+        int[] soft = null, spare = null; Live.Soften(Enumerable.Range(0, 96 * 41).Select(i => i % 96 < 48 ? 0xC86432 : 0x0A141E).ToArray(), 96, 94, 41, ref soft, ref spare); ok(soft.Length == 24 * 11 && soft[0] == 0xC86432 && soft[263] == 0x0A141E && (soft[11] >> 16) < 0xC8 && (soft[11] >> 16) > 0x0A, "the live blur");
+        var trail = Shelf.Trail(@"C:\", @"C:\a\b"); ok(trail.Count == 3 && trail[0] == @"C:\" && Shelf.Trail(@"C:\a\b", @"C:\a\b").Count == 1 && Shelf.Name(trail[0]) == @"C:\", "the way down through folders");
+        var inside = Shelf.Read(Environment.GetFolderPath(Environment.SpecialFolder.Windows), false).Items; ok(inside.Count > 5 && inside[0] is DirectoryInfo && inside.SkipWhile(x => x is DirectoryInfo).All(x => x is FileInfo) && Shelf.Read(@"C:\no such folder", false).Note != null, "a folder shows its folders first");
+        string wrong; ok(Liquid.Compile(out wrong) != null, "the glass shader: " + wrong); ok(Pour.Compile(out wrong) != null, "the pouring shader: " + wrong);
         ok(Enumerable.Range(1, 40).All(n => Dock2.Pitch(n) * n <= 50.001) && Dock2.Pitch(1) == Dock2.Pitch(7), "a dot for every window fits under its icon");
         ok(Quote(new[] { "C:\\a b.osz", "D:\\" }) == "\"C:\\a b.osz\" \"D:\\\\\"", "files as arguments");
         var one = new System.Drawing.Rectangle(0, 28, 1920, 1000); var two = new System.Drawing.Rectangle(1920, 28, 1280, 700);
         RECT there = N.Shift(new RECT { L = 100, T = 128, R = 900, B = 528 }, one, two), big = N.Shift(new RECT { L = 300, T = 28, R = 1920, B = 1028 }, one, two);
         ok(there.L == 2020 && there.T == 128 && there.R == 2820 && there.B == 528 && big.L == 1920 && big.T == 28 && big.R == 3200 && big.B == 728, "moving a window to another screen");
+        var noon = new DateTime(2026, 12, 27, 12, 0, 0); ok(Notices.Ago(noon.AddSeconds(-20), noon) == "now" && Notices.Ago(noon.AddMinutes(-38), noon) == "38m ago" && Notices.Ago(noon.AddHours(-3), noon) == "3h ago" && Notices.Ago(noon.AddHours(-13), noon) == "Yesterday", "the age of a notification");
+        ok(Notices.Lead(noon, DayOfWeek.Monday) == 1 && Notices.Lead(noon, DayOfWeek.Sunday) == 2 && Notices.Lead(new DateTime(2026, 2, 1), DayOfWeek.Sunday) == 0, "the calendar's first week");
+        var abc = new List<string> { "a", "b", "c" }; ok(string.Concat(Dock2.Sorted(abc, "a", 2)) == "bca" && string.Concat(Dock2.Sorted(abc, "c", 0)) == "cab" && string.Concat(Dock2.Sorted(abc, "d", 1)) == "adbc" && Dock2.Sorted(abc, "a", -1) == abc, "dragging sorts the dock");
+        ok(Banner.Over(6, 0, true, false, false) && !Banner.Over(6, 0, false, false, false) && !Banner.Over(6, 10, true, false, false) && Banner.Over(11, 10, false, false, false) && !Banner.Over(11, 10, false, true, false) && Banner.Over(1, 10, true, true, false), "how long pop-ups stay");
+        ok(Bar.Format(true, true, true, false) == "ddd d MMM  HH:mm" && Bar.Format(false, false, false, true) == "h:mm:ss tt" && Bar.Format(true, false, true, false) == "ddd  HH:mm", "the clock's format");
+        ok(Dock2.Fit(52, 10, 1920) == 52 && Dock2.Fit(96, 30, 1920) < 53 && Dock2.Fit(96, 30, 1920) * 60 / 52 * 31 <= 1860.01 && Dock2.Fit(52, 500, 1920) == 20, "a full dock gets smaller icons");
+        ok(Look.Pale("#FFD60A") && !Look.Pale("#2F7CF6") && Look.Pale("#BFBFBF") && !Look.Pale("#8E8E93"), "text on accent colours");
+        var set = new[] { new Setting { Name = "Night light", Words = "sleep;blue light" }, new Setting { Name = "Power, sleep, and battery settings", Words = "power settings", Page = true }, new Setting { Name = "Mouse speed" } };
+        ok(WinSettings.Search(set, "sleep").Count == 2 && WinSettings.Search(set, "sleep")[0] == set[1] && WinSettings.Search(set, "sleep timer")[0] == set[1] && WinSettings.Search(set, "xyz").Count == 0 && WinSettings.Search(set, "speed mou")[0] == set[2] && WinSettings.Search(set, "").Count == 0, "searching settings");
+        ok(Apps.Score("Visual Studio Code", "visual code") == 2 && Apps.Score("Visual Studio Code", "vsc") == 1 && Apps.Score("Visual Studio Code", "vx") == 0 && Apps.Score("Visual Studio Code", "code visual x") == 0, "several words and initials find apps");
+        ok(Look.Rgb(unchecked((int)0xFFD47800)) == "#0078D4", "the accent colour");
         ok(Stage.Next(0, 1, 3) == 1 && Stage.Next(2, 1, 3) == 0 && Stage.Next(0, -1, 3) == 2 && Stage.Next(-1, 1, 3) == 0 && Stage.Next(0, 1, 1) == 0 && Stage.Next(0, -7, 3) == 2, "the switcher goes round");
         Func<int, bool, bool> key = (vk, up) => Stage.Tapped(vk, up, false, false);
         ok(!key(0x5B, false) && key(0x5B, true) && !key(0x5B, true) && !key(0x5B, false) && !key(0x45, false) && !key(0x45, true) && !key(0x5B, true) && !Stage.Tapped(0x5B, false, false, true) && !key(0x5B, true) && !key(0x5C, false) && !Stage.Tapped(0x5C, false, true, false) && key(0x5C, true), "only a tap of the Windows key alone opens search");
@@ -435,12 +518,20 @@ static class Shell
         var box = new byte[128 * 128 * 4]; for (int i = 0; i < 128; i++) foreach (int j in new[] { i, 127 * 128 + i, i * 128, i * 128 + 127 }) box[j * 4 + 3] = 255;
         ok(Apps.Framed(box, 128, 128) && !Apps.Framed(px, 16, 16), "small icon frame check");
         ok(Finder.Sum("12*3.5") == (42).ToString() && Finder.Sum("3000000000*2") == "6000000000" && Finder.Sum("2026") == null && Finder.Sum("1/0") == null && Finder.Sum("a+1") == null && Finder.Sum("(1+") == null, "sums in search");
+        var hill = new Back { W = 100, H = 60, Px = Enumerable.Range(0, 6000).Select(i => (i % 100 * 2) << 16 | i / 100 * 4 << 8).ToArray() }; var plainly = Glass.Draw(hill, 0, 0, 100, 60, 20, 20, 0, Colors.Black, 0); var used = Enumerable.Repeat(-1, 6000).ToArray();
+        ok(Glass.Draw(hill, 0, 0, 100, 60, 20, 20, 0, Colors.Black, 0, used) == used && used.SequenceEqual(plainly) && plainly[0] == 0 && (plainly[30 * 100 + 19] >> 16 & 255) < (plainly[30 * 100 + 20] >> 16 & 255) && (plainly[30 * 100 + 79] >> 16 & 255) < (plainly[30 * 100 + 80] >> 16 & 255), "glass drawn again");
         var flat = new Back { W = 100, H = 60, Px = Enumerable.Repeat(unchecked((int)0xFF808080), 6000).ToArray() }; var gl = Glass.Draw(flat, 0, 0, 100, 60, 20, 20, 30, Colors.Black, 0);
         ok(gl[0] == 0 && (gl[30 * 100 + 50] & 0xFFFFFF) == 0x808080 && (gl[50] & 255) > 0x90, "glass: clear corner, true middle, bright rim");
         byte[] off = "43 42 01 00 0A 02 01 00 2A 06 96 BA F3 D2 06 2A 2B 0E 13 43 42 01 00 D0 0A 02 C6 14 A6 FB A4 8C 9B F1 C5 EE 01 00 00 00 00".Split(' ').Select(x => Convert.ToByte(x, 16)).ToArray(); byte[] on = Sys.NightFlip(off, 1782259990);
         ok(Sys.NightOn(off) == false && Sys.NightOn(on) == true && on.Length == 43 && Sys.NightFlip(on, 0).Skip(15).SequenceEqual(off.Skip(15)) && Sys.NightOn(new byte[41]) == null && Sys.NightOn(null) == null, "night light data survives on and off");
         ok(Sys.Vpns("[Work]\r\nMEDIA=rastapi\r\n[Home VPN]\r\n").SequenceEqual(new[] { "Work", "Home VPN" }), "vpn names");
         foreach (string b in bad) Console.WriteLine("FAILED: " + b);
+        var mem = System.Runtime.InteropServices.Marshal.AllocHGlobal(16); System.Runtime.InteropServices.Marshal.WriteInt32(mem, 4, 77); var got = new int[4];
+        ok(N.Read(mem, got, 4) && got[1] == 77 && !N.Read((IntPtr)16, got, 4), "memory that is not there is noticed, not a crash"); System.Runtime.InteropServices.Marshal.FreeHGlobal(mem);
+        var art = new int[Art.N * Art.N]; for (int i = 0; i < art.Length; i++) { int x = i % Art.N, y = i / Art.N; art[i] = x > 60 && x < 100 && y > 60 && y < 100 ? -1 : -16777216 | (200 - y / 2) << 16 | 90 << 8 | 60; } int[] ground, logo;
+        ok(Art.Split(art, out ground, out logo) && (logo[80 * Art.N + 80] >> 24 & 255) == 255 && logo[20 * Art.N + 20] == 0 && Math.Abs((ground[80 * Art.N + 80] >> 16 & 255) - 160) < 4, "takes a logo off a gradient");
+        var dice = new Random(1); ok(!Art.Split(art.Select(c => dice.Next() | -16777216).ToArray(), out ground, out logo), "leaves a photo whole");
+        ok(Apps.LoadIcon(System.Reflection.Assembly.GetExecutingAssembly().Location).Full, "its own icon fills the tile");
         Console.WriteLine(bad.Count == 0 ? "All checks passed" : bad.Count + " failed");
         return bad.Count;
     }
