@@ -33,26 +33,30 @@ static class Notices
         finally { asking = false; }
     }
     public static Func<Task<List<Notice>>> Read = FromWindows; // null: Windows does not let us
-    static List<Notice> shown; static readonly HashSet<string> open = new HashSet<string>(); static readonly List<Glass> glasses = new List<Glass>();
+    static List<Notice> shown, known; static readonly HashSet<string> open = new HashSet<string>(); static readonly List<Glass> glasses = new List<Glass>(); // known: what Windows had at the last look, so the panel opens with its cards already there
     public static bool IsOpen { get { return scroll != null && scroll.IsVisible; } }
     static StackPanel cards; static ScrollViewer scroll; static Back behind; static Point corner;
 
+    // in the background: Windows takes a tenth of a second to hand them over, and everything on the screen would stand still meanwhile
     static async Task<List<Notice>> FromWindows()
     {
-        var l = UserNotificationListener.Current; var may = l.GetAccessStatus();
-        if (may == UserNotificationListenerAccessStatus.Unspecified) may = await l.RequestAccessAsync();
-        if (may != UserNotificationListenerAccessStatus.Allowed) return null;
-        var res = new List<Notice>();
+        var may = await Task.Run(() => UserNotificationListener.Current.GetAccessStatus()); // every thread needs a listener of its own
+        if (may == UserNotificationListenerAccessStatus.Unspecified) may = await UserNotificationListener.Current.RequestAccessAsync();
+        if (may != UserNotificationListenerAccessStatus.Allowed) return known = null;
+        var res = await Task.Run(() => Fetch()); return known = res.Where(n => !Banner.Gone.Contains(n.Id)).OrderByDescending(n => n.Time).ToList();
+    }
+    static async Task<List<Notice>> Fetch()
+    {
+        var l = UserNotificationListener.Current; var res = new List<Notice>();
         foreach (var n in await l.GetNotificationsAsync(NotificationKinds.Toast))
             try
             {
-                if (Banner.Gone.Contains(n.Id)) continue;
                 var b = n.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric); if (b == null) continue;
                 var t = b.GetTextElements().Select(x => x.Text.Trim()).Where(x => x != "").ToList();
                 res.Add(new Notice { Id = n.Id, App = n.AppInfo.DisplayInfo.DisplayName, Aumid = n.AppInfo.AppUserModelId, Title = t.FirstOrDefault() ?? "", Body = string.Join("\n", t.Skip(1)), Time = n.CreationTime.LocalDateTime });
             }
             catch (Exception e) { Shell.Log(e); } // an app that was removed meanwhile: leave its notification out
-        return res.OrderByDescending(n => n.Time).ToList();
+        return res;
     }
     public static void Remove(List<Notice> gone)
     {
@@ -72,9 +76,10 @@ static class Notices
         var all = new StackPanel { Margin = new Thickness(0, 6, 0, 16) }; all.Children.Add(cards); all.Children.Add(Widgets()); all.Children.Add(Foot());
         scroll = new ScrollViewer { Content = all, Width = Width + 2 * Side, Height = height, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
         var mine = scroll; mine.ScrollChanged += (s, e) => { if (mine == scroll) Bend(); };
-        var slide = new TranslateTransform(); scroll.RenderTransform = slide; slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(70, 0, TimeSpan.FromSeconds(.28)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        if (known != null) Show(known.Where(n => !Banner.Gone.Contains(n.Id)).ToList());
+        var slide = new TranslateTransform(70, 0); scroll.RenderTransform = slide; Action start = () => slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(70, 0, TimeSpan.FromSeconds(.28)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }); // once the panel has been drawn for the first time, which takes a few frames
         // Windows does not tell apps like this one about new notifications, so look again while the panel is open
-        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += (s, e) => { if (mine == scroll && mine.IsVisible) Load(mine); }; mine.Loaded += (s, e) => { Bend(); Load(mine); t.Start(); }; mine.Unloaded += (s, e) => t.Stop();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += (s, e) => { if (mine == scroll && mine.IsVisible) Load(mine); }; mine.Loaded += (s, e) => { mine.Dispatcher.BeginInvoke(start, DispatcherPriority.Input); Bend(); Load(mine); t.Start(); }; mine.Unloaded += (s, e) => t.Stop();
         return scroll;
     }
     static async void Load(ScrollViewer mine)
