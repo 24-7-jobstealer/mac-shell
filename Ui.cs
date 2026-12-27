@@ -398,10 +398,9 @@ static class Bar
 
     public static readonly List<TextBlock> Names = new List<TextBlock>(), Clocks = new List<TextBlock>();
 
-    // originX: this screen's left edge
-    public static FrameworkElement Build(double originX)
+    public static FrameworkElement Build(Rect screen)
     {
-        var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Dark ? .25 : .45, () => Look.Soft, s => new Point(0, 0)));
+        double originX = screen.X; var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Dark ? .25 : .45, () => Look.Soft, s => new Point(0, 0)));
         var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 14, 1) }; root.Children.Add(row);
         root.MouseDown += (s, e) => Pop.Close();
         Func<UIElement, string, Dock, Action<double>, Button> add = (c, name, side, act) =>
@@ -415,8 +414,8 @@ static class Bar
         var apple = new System.Windows.Shapes.Path { Data = Geometry.Parse(AppleShape), Fill = Look.Fg, Stretch = Stretch.Uniform, Width = 15, Height = 16 };
         add(apple, "System menu", Dock.Left, x => Pop.Menu("apple" + originX, x, Height + 3, false, Shell.SystemMenu()));
         var app = Look.T("Desktop", 13, null, true); app.MaxWidth = 320; Names.Add(app);
-        add(app, "App menu", Dock.Left, x => Pop.Menu("app" + originX, x, Height + 3, false, Shell.AppMenu()));
-        menu("Go", "go", Shell.GoMenu); menu("Window", "window", Shell.WindowMenu); menu("Windows Tools", "tools", Shell.ToolsMenu);
+        add(app, "App menu", Dock.Left, x => Pop.Menu("app" + originX, x, Height + 3, false, Shell.AppMenu(screen)));
+        menu("Go", "go", Shell.GoMenu); menu("Window", "window", () => Shell.WindowMenu(screen)); menu("Windows Tools", "tools", Shell.ToolsMenu);
 
         var clock = Look.T("", 13); Clocks.Add(clock);
         add(clock, "Clock and notifications", Dock.Right, x => { Pop.Close(); N.Keys(0x5B, 0x4E); });
@@ -429,10 +428,11 @@ static class Bar
         return root;
     }
 
-    public static void Tick(string name)
+    // one name per screen, in the order the bars were built
+    public static void Tick(List<string> names)
     {
         string now = DateTime.Now.ToString("ddd d MMM  HH:mm");
         foreach (var c in Clocks) if (c.Text != now) c.Text = now;
-        if (name != null) foreach (var n in Names) if (n.Text != name) n.Text = name;
+        for (int i = 0; names != null && i < Names.Count && i < names.Count; i++) if (Names[i].Text != names[i]) Names[i].Text = names[i];
     }
 }

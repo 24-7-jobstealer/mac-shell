@@ -79,7 +79,7 @@ static class Shell
         look = Look.Signature(); Look.Load(); MacButtons = Opt.Get("mac window buttons", true); Bar.Names.Clear(); Bar.Clocks.Clear();
         foreach (Rect s in Screens())
         {
-            var b = new Overlay(Bar.Build(s.X), s.X, s.Y, s.Width, Bar.Height, "Menu bar");
+            var b = new Overlay(Bar.Build(s), s.X, s.Y, s.Width, Bar.Height, "Menu bar");
             b.Show(); bars.Add(b); ((FrameworkElement)b.Content).RenderTransform = b.Slide;
             if (HideBar) { b.Away = true; b.Slide.Y = -Bar.Height; } else Strip(b, 0);
         }
@@ -109,13 +109,13 @@ static class Shell
         tray.MouseUp += (s, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) show.Invoke(tray, null); }; // left click opens it too
     }
 
-    static bool HideBar { get { return Opt.Get("hide menu bar", true); } }
+    static bool HideBar { get { return Opt.Get("hide menu bar", false); } }
     public static bool MacButtons;
     public static void Flip(string name, bool now) { Opt.Set(name, !now); Refresh(); }
     static IEnumerable<Item> Switches()
     {
         return new[] {
-            new Item { Text = "Automatically Hide Dock", On = Taskbar.UserHides, Do = () => { Taskbar.SetUserHides(!Taskbar.UserHides); } },
+            new Item { Text = "Automatically Hide Dock", On = Taskbar.UserHides, Do = () => Opt.Set("hide dock", !Taskbar.UserHides) },
             new Item { Text = "Automatically Hide Menu Bar", On = HideBar, Do = () => Opt.Set("hide menu bar", !HideBar) },
             new Item { Text = "Mac Window Buttons", On = MacButtons, Do = () => Opt.Set("mac window buttons", !MacButtons) },
             new Item { Text = "Stage Manager for Alt+Tab", On = Opt.Get("stage manager", true), Do = () => Opt.Set("stage manager", !Opt.Get("stage manager", true)) },
@@ -190,9 +190,11 @@ static class Shell
         string now = N.Wallpaper(); bool other = now != paper; paper = now; // the Settings app changes the wallpaper without telling anyone
         if (Taskbar.TurnedOff() || other) { Refresh(); return; }
         wins = Apps.Windows(); dock.Update(wins); Lights.Sync(wins);
-        var w = wins.FirstOrDefault(x => x.H == Active);
-        Bar.Tick(w != null ? w.App.Name : "Desktop");
+        Bar.Tick(Screens().Select(s => { Win w = Front(s); return w != null ? w.App.Name : "Desktop"; }).ToList());
     }
+    static bool On(System.Windows.Forms.Screen x, Rect s) { return x.Bounds.X / Scale == s.X && x.Bounds.Y / Scale == s.Y; }
+    // the window each menu bar speaks for: the last used one that is showing on its own screen
+    static Win Front(Rect s) { return wins.Where(w => !N.IsIconic(w.H) && On(System.Windows.Forms.Screen.FromHandle(w.H), s)).OrderBy(w => Stage.Age(w.H)).FirstOrDefault(); }
     // with auto-hide on, the bar drops over whatever is there after a second at the top edge, and leaves with the pointer
     static void MenuBar(Overlay b, Rect s, Point m)
     {
@@ -252,10 +254,17 @@ static class Shell
     }
     public static void Raise(IntPtr h) { if (N.IsIconic(h)) Command(h, 0xF120); N.SetForegroundWindow(h); }
 
-    static void Snap(bool left)
+    // to the front, on the screen it was picked from. admin windows and ones that hang cannot be moved, so they come forward where they are
+    static void Bring(IntPtr h, Rect s)
     {
-        if (N.IsZoomed(Active)) Command(Active, 0xF120);
-        N.SetForegroundWindow(Active); N.Keys(0x5B, (byte)(left ? 0x25 : 0x27)); // Windows' own snapping
+        var to = System.Windows.Forms.Screen.AllScreens.FirstOrDefault(x => On(x, s));
+        if (to == null || On(System.Windows.Forms.Screen.FromHandle(h), s) || !N.MoveTo(h, to)) Raise(h); else N.SetForegroundWindow(h);
+    }
+
+    static void Snap(IntPtr h, bool left)
+    {
+        if (N.IsZoomed(h)) Command(h, 0xF120);
+        N.SetForegroundWindow(h); N.Keys(0x5B, (byte)(left ? 0x25 : 0x27)); // Windows' own snapping
     }
 
     static Item I(string t, Action a, string key = null) { return new Item { Text = t, Do = a, Key = key }; }
@@ -274,9 +283,9 @@ static class Shell
             I("Log Out\u2026", () => { if (Ask("Log out now? Apps will ask you to save.")) N.ExitWindowsEx(0, 0); }), null }.Concat(Switches()).Concat(new[] { null, I("Quit and Return to Windows", Quit, "Ctrl+Alt+Q") });
     }
 
-    public static IEnumerable<Item> AppMenu()
+    public static IEnumerable<Item> AppMenu(Rect s)
     {
-        var mine = wins.Where(w => w.H == Active).Select(w => w.App).FirstOrDefault();
+        Win front = Front(s); App mine = front == null ? null : front.App;
         if (mine == null) return new[] { R("Open File Explorer", "explorer.exe") };
         var group = wins.Where(w => w.App.Launch == mine.Launch && w.App.Name == mine.Name).ToList();
         return new[] {
@@ -291,15 +300,15 @@ static class Shell
             R("This PC", "shell:MyComputerFolder"), R("Network", "shell:NetworkPlacesFolder"), I("Applications", Pop.Launcher) };
     }
 
-    public static IEnumerable<Item> WindowMenu()
+    public static IEnumerable<Item> WindowMenu(Rect s)
     {
-        var l = new List<Item>();
-        if (Active != IntPtr.Zero)
-            l.AddRange(new[] { I("Minimize", () => Command(Active, 0xF020)), I("Zoom", () => Command(Active, N.IsZoomed(Active) ? 0xF120 : 0xF030)), I("Close", () => Command(Active, 0xF060), "Alt+F4"), null,
-                I("Tile Left", () => Snap(true), "Win+Left"), I("Tile Right", () => Snap(false), "Win+Right"), null });
+        var l = new List<Item>(); Win front = Front(s); IntPtr h = front == null ? IntPtr.Zero : front.H;
+        if (front != null)
+            l.AddRange(new[] { I("Minimize", () => Command(h, 0xF020)), I("Zoom", () => Command(h, N.IsZoomed(h) ? 0xF120 : 0xF030)), I("Close", () => Command(h, 0xF060), "Alt+F4"), null,
+                I("Tile Left", () => Snap(h, true), "Win+Left"), I("Tile Right", () => Snap(h, false), "Win+Right"), null });
         l.AddRange(new[] { I("Mission Control", () => N.Keys(0x5B, 0x09), "Win+Tab"), I("Show Desktop", () => N.Keys(0x5B, 0x44), "Win+D"), I("New Desktop", () => N.Keys(0x11, 0x5B, 0x44), "Ctrl+Win+D") });
         if (wins.Count > 0) l.Add(null);
-        l.AddRange(wins.Take(15).Select(w => new Item { Text = w.Title, On = w.H == Active, Do = () => Raise(w.H) }));
+        l.AddRange(wins.Take(15).Select(w => new Item { Text = w.Title, On = w.H == h, Do = () => Bring(w.H, s) }));
         return l;
     }
 
@@ -359,7 +368,7 @@ static class Shell
         Func<UIElement[], Grid> scene = over =>
         {
             var g = new Grid { Width = Look.W, Height = Look.H, Background = new ImageBrush(Look.Sharp) };
-            var bar = Bar.Build(0); bar.Height = Bar.Height; bar.VerticalAlignment = VerticalAlignment.Top; g.Children.Add(bar);
+            var bar = Bar.Build(new Rect(0, 0, Look.W, Look.H)); bar.Height = Bar.Height; bar.VerticalAlignment = VerticalAlignment.Top; g.Children.Add(bar);
             var d = new Dock2(); d.Update(wins); d.Root.Height = Dock2.WinH; d.Root.VerticalAlignment = VerticalAlignment.Bottom; g.Children.Add(d.Root);
             foreach (var o in over) g.Children.Add(o);
             Look.Snap(g, Look.W, Look.H); d.SetMouse(over.Length == 0 ? Look.W / 2 - 90 : double.NaN);
@@ -408,6 +417,9 @@ static class Shell
         var soft = Live.Soften(Enumerable.Range(0, 80 * 40).Select(i => i % 80 < 40 ? 0xC86432 : 0x0A141E).ToArray(), 80, 40, new Rect(5, 6, 80, 40)); ok(soft.W == 20 && soft.H == 10 && soft.Px[0] == 0xC86432 && soft.Px[199] == 0x0A141E && (soft.Px[9] >> 16) < 0xC8 && (soft.Px[9] >> 16) > 0x0A, "the live blur");
         ok(Enumerable.Range(1, 40).All(n => Dock2.Pitch(n) * n <= 50.001) && Dock2.Pitch(1) == Dock2.Pitch(7), "a dot for every window fits under its icon");
         ok(Quote(new[] { "C:\\a b.osz", "D:\\" }) == "\"C:\\a b.osz\" \"D:\\\\\"", "files as arguments");
+        var one = new System.Drawing.Rectangle(0, 28, 1920, 1000); var two = new System.Drawing.Rectangle(1920, 28, 1280, 700);
+        RECT there = N.Shift(new RECT { L = 100, T = 128, R = 900, B = 528 }, one, two), big = N.Shift(new RECT { L = 300, T = 28, R = 1920, B = 1028 }, one, two);
+        ok(there.L == 2020 && there.T == 128 && there.R == 2820 && there.B == 528 && big.L == 1920 && big.T == 28 && big.R == 3200 && big.B == 728, "moving a window to another screen");
         ok(Stage.Next(0, 1, 3) == 1 && Stage.Next(2, 1, 3) == 0 && Stage.Next(0, -1, 3) == 2 && Stage.Next(-1, 1, 3) == 0 && Stage.Next(0, 1, 1) == 0 && Stage.Next(0, -7, 3) == 2, "the switcher goes round");
         Func<int, bool, bool> key = (vk, up) => Stage.Tapped(vk, up, false, false);
         ok(!key(0x5B, false) && key(0x5B, true) && !key(0x5B, true) && !key(0x5B, false) && !key(0x45, false) && !key(0x45, true) && !key(0x5B, true) && !Stage.Tapped(0x5B, false, false, true) && !key(0x5B, true) && !key(0x5C, false) && !Stage.Tapped(0x5C, false, true, false) && key(0x5C, true), "only a tap of the Windows key alone opens search");

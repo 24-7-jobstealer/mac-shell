@@ -13,11 +13,13 @@ The dock starts with the apps pinned to your Windows taskbar.
 
 **Quit** with Ctrl+Alt+Q or the tray icon. If the taskbar is ever missing, open `restore-taskbar.cmd`.
 
+**Update** by quitting it, then copying the new `MacShell.exe` over the old one. Your dock and settings stay.
+
 ## Use
 
 | What | How |
 |---|---|
-| Menu bar | hold the mouse at the top edge for 1 second |
+| Menu bar and dock | always there. If you turn on hiding: hold the mouse at the top edge for 1 second, or move it to the bottom edge |
 | Search | tap the Windows key |
 | Start menu | Ctrl+Esc |
 | Switch windows | Alt+Tab, for the monitor you are on |
@@ -26,6 +28,9 @@ The dock starts with the apps pinned to your Windows taskbar.
 | Close an app | drag it from the dock onto the bin (nothing is deleted) |
 | Open a file in an app | drag it from File Explorer onto the app's dock icon (not for Microsoft Store apps) |
 | Pick one of several windows | rest the mouse on its dock icon; point at a preview to see that window in place. One dot per open window |
+| Wi-Fi, Bluetooth, sound | Control Centre, at the right of the menu bar |
+| Two monitors | each has its own menu bar, with the app you last used there. The dock is on the main one |
+| Bring a window to this monitor | click it in the Window menu of the bar on that monitor |
 | Close a window | the red cross on its preview, in Alt+Tab or above the dock |
 | Window buttons | green minimizes, yellow maximizes, red closes |
 

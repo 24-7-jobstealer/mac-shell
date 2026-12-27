@@ -168,6 +168,26 @@ static class N
     public static void KeepInPeek(IntPtr h) { int yes = 1; DwmSetWindowAttribute(h, 12, ref yes, 4); } // stays visible while other windows turn to glass
 
     [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
+    [StructLayout(LayoutKind.Sequential)] public struct Placement { public int Size, Flags, Show; public POINT Min, Max; public RECT Normal; }
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref Placement p);
+    [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr h, ref Placement p);
+
+    // same place on another screen, made smaller if it would not fit there
+    public static RECT Shift(RECT r, System.Drawing.Rectangle from, System.Drawing.Rectangle to)
+    {
+        int w = Math.Min(r.R - r.L, to.Width), h = Math.Min(r.B - r.T, to.Height), x = Math.Max(to.Left, Math.Min(r.L - from.Left + to.Left, to.Right - w)), y = Math.Max(to.Top, Math.Min(r.T - from.Top + to.Top, to.Bottom - h));
+        return new RECT { L = x, T = y, R = x + w, B = y + h };
+    }
+    public static bool MoveTo(IntPtr h, System.Windows.Forms.Screen to)
+    {
+        var p = new Placement { Size = Marshal.SizeOf(typeof(Placement)) }; if (IsHungAppWindow(h) || !GetWindowPlacement(h, ref p)) return false; // this waits for the app, so not for one that hangs
+        bool max = p.Show == 3 || p.Show == 2 && (p.Flags & 2) != 0; // a minimized window remembers that it was maximized
+        var from = System.Windows.Forms.Screen.FromRectangle(System.Drawing.Rectangle.FromLTRB(p.Normal.L, p.Normal.T, p.Normal.R, p.Normal.B));
+        p.Normal = Shift(p.Normal, from.WorkingArea, to.WorkingArea); p.Flags = 0; p.Show = 1; // not the asynchronous flag: with it Windows ignores the place of a maximized or minimized window
+        if (!SetWindowPlacement(h, ref p)) return false;
+        p.Show = 3; return !max || SetWindowPlacement(h, ref p); // a maximized window only changes screens by way of its normal size
+    }
 
     public static void Keys(params byte[] vk)
     {
@@ -235,12 +255,10 @@ static class Taskbar
 
     public static int ParseState(string s) { int v; return int.TryParse((s ?? "").Trim(), out v) && v >= 0 && v <= 3 ? v : 0; }
 
-    static int user = -1;
-    // Windows' own "automatically hide the taskbar" choice, which the dock follows. The state file keeps it while Mac Shell needs auto-hide on
-    public static bool UserHides { get { if (user < 0) user = File.Exists(StateFile) ? ParseState(File.ReadAllText(StateFile)) : GetState(); return (user & 1) != 0; } }
-    public static void SetUserHides(bool v) { user = v ? 1 : 0; File.WriteAllText(StateFile, user.ToString()); }
-    // true when the user just turned auto-hide off in Windows Settings, which brings the menu bar back too
-    public static bool TurnedOff() { if ((GetState() & 1) != 0 || Data().hWnd == IntPtr.Zero) return false; SetUserHides(false); Opt.Set("hide menu bar", false); SetState(1); return true; }
+    // the dock's own switch. Windows' taskbar setting is left out of it: the state file keeps that one, and it comes back on quitting
+    public static bool UserHides { get { return Opt.Get("hide dock", false); } }
+    // true when the user just turned auto-hide off in Windows Settings, which brings the dock and the menu bar back too
+    public static bool TurnedOff() { if ((GetState() & 1) != 0 || Data().hWnd == IntPtr.Zero) return false; File.WriteAllText(StateFile, "0"); Opt.Set("hide dock", false); Opt.Set("hide menu bar", false); SetState(1); return true; }
 
     public static void Hide()
     {
