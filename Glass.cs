@@ -78,21 +78,21 @@ class Back
         b.X = b.Left / k; b.Y = b.Top / k; b.Area = new Rect(b.X, b.Y, b.Wide / k, b.High / k); b.W = (b.Wide + Live.Cell - 1) / Live.Cell; b.H = (b.High + Live.Cell - 1) / Live.Cell;
         b.Fine = new WriteableBitmap(b.Wide, b.High, 96, 96, PixelFormats.Bgr32, null); b.pic = new WriteableBitmap(b.W, b.H, 96, 96, PixelFormats.Bgr32, null); return b;
     }
-    public void Write(int[] px, int stride, int[] soft)
+    public void Write(int[] px, int stride, int[] soft, bool always = false)
     {
         Version++; if (soft != null) { ((WriteableBitmap)pic).WritePixels(new Int32Rect(0, 0, W, H), soft, W * 4, 0); Px = soft; }
-        if (Glass.Mode != 2) return; Fine.WritePixels(new Int32Rect(0, 0, Wide, High), px, stride * 4, 0); var many = new int[256]; int n = 0;
+        if (Glass.Mode != 2 && !always) return; Fine.WritePixels(new Int32Rect(0, 0, Wide, High), px, stride * 4, 0); var many = new int[256]; int n = 0;
         for (int y = 0; y < High; y += 3) for (int x = y % 2; x < Wide; x += 3, n++) { int c = px[y * stride + x]; many[(77 * (c >> 16 & 255) + 151 * (c >> 8 & 255) + 28 * (c & 255)) >> 8]++; }
         Dark = Share(many, .01 * n); Light = Share(many, .99 * n); // so that a few lines of text count too: they are what makes words on clear glass hard to read
     }
     static double Share(int[] many, double part) { int n = 0, i = 0; while (i < 255 && (n += many[i]) < part) i++; return i / 255.0; } // so many pixels are darker than what comes out: 0 black to 1 white
     static int[] first = new int[0]; // used again for every panel: a new one each time piles up megabytes until the next clean-up
-    void Start(int[] px) { int[] soft = null, spare = null; Live.Soften(px, Wide, Wide, High, ref soft, ref spare); Write(px, Wide, soft); }
+    void Start(int[] px, bool always = false) { int[] soft = null, spare = null; Live.Soften(px, Wide, Wide, High, ref soft, ref spare); Write(px, Wide, soft, always); }
 
-    // starts with what is on the screen right now. Call it before our own window shows there
-    public static Back Screen(Rect r)
+    // starts with what is on the screen right now. Call it before our own window shows there. always: the sharp picture too, whatever the glass is set to
+    public static Back Screen(Rect r, bool always = false)
     {
-        if (Glass.Mode == 0) return null;
+        if (Glass.Mode == 0 && !always) return null;
         try
         {
             var b = Following(r);
@@ -102,10 +102,19 @@ class Back
                 var d = bmp.LockBits(new System.Drawing.Rectangle(0, 0, b.Wide, b.High), System.Drawing.Imaging.ImageLockMode.ReadOnly, bmp.PixelFormat);
                 if (first.Length < b.Wide * b.High) first = new int[b.Wide * b.High]; Marshal.Copy(d.Scan0, first, 0, b.Wide * b.High); bmp.UnlockBits(d);
             }
-            b.Start(first); return b;
+            b.Start(first, always); return b;
         }
         catch (System.ComponentModel.Win32Exception) { return null; } // the screen is locked or an admin prompt is up
     }
+    // the whole main screen from a picture that never changes, for the lock screen. Nothing may look at what really lies behind that
+    public static Back Still(Back s, double x = 0, double y = 0) { var b = Following(new Rect(x, y, s.W / Shell.Scale, s.H / Shell.Scale)); b.Start(s.Px); b.Followed = true; return b; }
+    // the same from a small picture of soft colours, one pixel for each z of the screen: so little that it can change ten times a second
+    public static Back Soft(int[] px, int w, int h, double x, double y, double z)
+    {
+        var b = new Back { K = Shell.Scale, X = x, Y = y, Wide = w, High = h, FineStep = z, Step = z * Live.Cell, Area = new Rect(x, y, w * z, h * z), W = (w + Live.Cell - 1) / Live.Cell, H = (h + Live.Cell - 1) / Live.Cell };
+        b.Fine = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null); b.pic = new WriteableBitmap(b.W, b.H, 96, 96, PixelFormats.Bgr32, null); b.Start(px); b.Followed = true; return b;
+    }
+    public void Refill(int[] px) { Start(px); } // another picture, for the same glass
     // starts with a piece of the wallpaper, for a window that is already there
     public static Back Paper(Rect r)
     {
@@ -123,10 +132,13 @@ class Glass : FrameworkElement
     public Func<Back> Behind; public Func<Size, Point> At;
     public double Radius, Bezel = 20, Bend = 30, TintA = .5; public Color Tint; public bool Quiet = true, Calm; // Quiet: keeps very bright or dark things behind it down, for text. Calm: always there, so it only looks after its place for a moment after Redraw
     public Action Drawn; // told after every new picture
+    public Color? Flat; // the plain colour when glass is off, else the usual grey
     BitmapSource img; int[] room; Liquid fx; ImageBrush fine; DateTime until; bool ticking; int version; Rect was; double shade = -1;
     static readonly bool can = RenderCapability.IsPixelShaderVersionSupported(3, 0);
     // 0 off: plain panels, nothing looks at the screen. 1 light: drawn once here from the picture at opening, only search and the dock follow slowly. 2 realtime: the middle is open, so what lies behind shows by itself, and only the rim is painted, from live pictures
-    public static int Mode = 2; public bool Follow, Bright; // Bright: open, and on an HDR screen
+    public static int Mode = 2; public bool Follow, Bright, Whole; // Bright: open, and on an HDR screen. Whole: the middle is painted too, from the live picture. For glass with see-through colours on it: over an open middle Windows mixes those, on an HDR screen far brighter than over the rim, which shows as a rectangle, and never in screenshots
+
+    public const double Steep = 2.6; public double Veil = Look.Frost(1); // Steep: the shader covers less than TintA says, so the rim still shows. how much of the shade for text and of the haze over dark things there is: the lower half of the slider takes them away
 
     public Glass() { Loaded += (s, e) => Redraw(); Unloaded += (s, e) => Tick(false); }
     public void Redraw()
@@ -148,18 +160,18 @@ class Glass : FrameworkElement
     void Aim()
     {
         var win = PresentationSource.FromVisual(this).RootVisual as Window; if (win == null) return; Back b = Behind(); Point p = TransformToAncestor(win).Transform(new Point());
-        double w = ActualWidth, h = ActualHeight; bool strip = b.H <= 2; var r = new Rect(win.Left + p.X - b.X, strip ? 0 : win.Top + p.Y - b.Y - b.PicTop * b.Step, w, strip ? b.H * b.Step : h); double goal = !Quiet ? .3 : Tint.R < 128 ? b.Light : b.Dark; if (r == was && Math.Abs(goal - shade) < .01) return; shade = shade < 0 ? goal : shade + (goal - shade) * .15; was = r; bool open = win.AllowsTransparency; fx.Open(open, Bright = open && b.Fine != null && Hdr.At(new Point((win.Left + p.X + w / 2) * b.K, (win.Top + p.Y + h / 2) * b.K)));
+        double w = ActualWidth, h = ActualHeight; bool strip = b.H <= 2; var r = new Rect(win.Left + p.X - b.X, strip ? 0 : win.Top + p.Y - b.Y - b.PicTop * b.Step, w, strip ? b.H * b.Step : h); double goal = !Quiet ? .3 : Tint.R < 128 ? b.Light : b.Dark; if (r == was && Math.Abs(goal - shade) < .01) return; shade = shade < 0 ? goal : shade + (goal - shade) * .15; was = r; bool open = win.AllowsTransparency && !Whole; fx.Open(open, Bright = open && b.Fine != null && Hdr.At(new Point((win.Left + p.X + w / 2) * b.K, (win.Top + p.Y + h / 2) * b.K)));
         if (fine == null || fine.ImageSource != (b.Fine ?? b.Picture)) { fine = Brush(b.Fine ?? b.Picture); InvalidateVisual(); }
         double f = b.Fine == null ? b.Step : b.FineStep; fine.Viewbox = new Rect(r.X / f, r.Y / f, r.Width / f, r.Height / f);
         double wide = b.Picture.PixelWidth * b.Step, high = b.Picture.PixelHeight * b.Step; // outside the picture its last pixels go on
         Func<double, double, double> from = (v, size) => v <= 0 ? 0 : Math.Min(1, v) + 2 / size, to = (v, size) => v >= 1 ? 1 : Math.Max(0, v) - 2 / size;
         double radius = Math.Min(Radius, Math.Min(w, h) / 2);
         fx.Set(new Point4D(w, h, radius, Math.Min(Bezel * (Quiet ? .75 : 1.3), radius)), new Point4D(from(-r.X / w, w), strip ? 0 : from(-r.Y / r.Height, h), to((wide - r.X) / w, w), strip ? 1 : to((high - r.Y) / r.Height, h)),
-            new Point4D(Tint.R / 255.0, Tint.G / 255.0, Tint.B / 255.0, Math.Pow(TintA, 2.6)), new Point4D(Bend, !Quiet ? 0 : Tint.R < 128 ? 1 : -1, shade, 0));
+            new Point4D(Tint.R / 255.0, Tint.G / 255.0, Tint.B / 255.0, Math.Pow(TintA, Steep)), new Point4D(Bend, !Quiet ? 0 : Tint.R < 128 ? 1 : -1, shade, Veil));
     }
     static ImageBrush Brush(BitmapSource s) { return new ImageBrush(s) { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill }; }
     protected override void OnRenderSizeChanged(SizeChangedInfo i) { base.OnRenderSizeChanged(i); Redraw(); }
-    protected override void OnRender(DrawingContext dc) { if (Mode == 0) { Color c = Look.Dark ? Color.FromRgb(38, 38, 42) : Color.FromRgb(244, 244, 247); dc.DrawRoundedRectangle(new SolidColorBrush(c), Radius > 0 ? new Pen(Look.Line, 1) : null, Radius > 0 ? new Rect(.5, .5, Math.Max(0, ActualWidth - 1), Math.Max(0, ActualHeight - 1)) : new Rect(RenderSize), Radius, Radius); } else if (Effect != null) dc.DrawRectangle(fine, null, new Rect(RenderSize)); else if (img != null) dc.DrawImage(img, new Rect(0, 0, img.PixelWidth, img.PixelHeight)); }
+    protected override void OnRender(DrawingContext dc) { if (Mode == 0) { Color c = Flat ?? (Look.Dark ? Color.FromRgb(38, 38, 42) : Color.FromRgb(244, 244, 247)); dc.DrawRoundedRectangle(new SolidColorBrush(c), Radius > 0 ? new Pen(Look.Line, 1) : null, Radius > 0 ? new Rect(.5, .5, Math.Max(0, ActualWidth - 1), Math.Max(0, ActualHeight - 1)) : new Rect(RenderSize), Radius, Radius); } else if (Effect != null) dc.DrawRectangle(fine, null, new Rect(RenderSize)); else if (img != null) dc.DrawImage(img, new Rect(0, 0, img.PixelWidth, img.PixelHeight)); }
 
     static double Clamp(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
@@ -226,6 +238,32 @@ class Glass : FrameworkElement
                 ((p[l] & 255) * e + (p[l + 1] & 255) * f) * (1 - lf) + ((p[l + n] & 255) * e + (p[l + n + 1] & 255) * f) * lf, tint, tintA, shine, cover);
         }
     }
+    // words cut out of thick glass, in the middle of the screen, drawn once here because they hardly ever change. y: from the top, sharp: the picture behind, pixel by pixel. Off: plain white
+    public static BitmapSource Letters(string text, double size, double y, Back sharp)
+    {
+        double k = Shell.Scale; var type = new Typeface(new FontFamily("Segoe UI Variable Display, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal); var f = new FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, type, size, Brushes.White, k);
+        int w = (int)Math.Ceiling((f.Width + 8) * k), h = (int)Math.Ceiling(f.Height * k); var v = new DrawingVisual(); using (var dc = v.RenderOpen()) dc.DrawText(f, new Point(4, 0)); var t = new RenderTargetBitmap(w, h, 96 * k, 96 * k, PixelFormats.Pbgra32); t.Render(v); if (Mode == 0) { t.Freeze(); return t; }
+        var o = new int[w * h]; t.CopyPixels(o, w * 4, 0); var deep = Depth(o, w, h); double bezel = size * k * .075, bend = size * k * .16, tintA = Math.Min(1, (Mode == 1 ? .45 : .3) + .8 * Opt.Num("glass", 0, 0, 1)), ox = (Look.W * k - w) / 2, oy = y * k; var b = Mode == 2 ? new Back { Px = sharp.Px, W = sharp.W, H = sharp.H } : new Back { Px = Look.Soft.Px, W = Look.Soft.W, H = Look.Soft.H, Step = k };
+        Live.Split(h, j =>
+        {
+            for (int i = 0; i < w; i++)
+            {
+                int at = j * w + i; double cover = (o[at] >> 24 & 255) / 255.0; if (cover == 0) continue; Func<int, int, double> d = (x, z) => deep[Math.Max(0, Math.Min(h - 1, j + z)) * w + Math.Max(0, Math.Min(w - 1, i + x))];
+                double depth = deep[at], nx = d(-2, 0) - d(2, 0) + (d(-2, -2) - d(2, -2) + d(-2, 2) - d(2, 2)) / 2, ny = d(0, -2) - d(0, 2) + (d(-2, -2) - d(-2, 2) + d(2, -2) - d(2, 2)) / 2, len = Math.Sqrt(nx * nx + ny * ny); if (len > .01) { nx /= len; ny /= len; } else nx = ny = 0;
+                double u = 1 - Clamp(depth / bezel), push = bend * (1 - Math.Sqrt(1 - u * u)), lit = -.45 * nx - .89 * ny; lit = lit > 0 ? lit * lit : lit * lit * .55; double shine = Clamp(2.4 - depth) * (.2 + .7 * lit) + u * u * .22 * lit, sx = ox + i, sy = oy + j;
+                o[at] = Mix(Pick(b, sx - nx * push, sy - ny * push, 16), Pick(b, sx - nx * push * .92, sy - ny * push * .92, 8), Pick(b, sx - nx * push * .84, sy - ny * push * .84, 0), Colors.White, tintA, shine, cover);
+            }
+        });
+        var s = BitmapSource.Create(w, h, 96 * k, 96 * k, PixelFormats.Pbgra32, null, o, w * 4); s.Freeze(); return s;
+    }
+    // how far every pixel of the words is from their edge: one walk down and one back up, then smoothed a little so the light runs evenly
+    public static double[] Depth(int[] px, int w, int h)
+    {
+        var d = new double[w * h]; for (int i = 0; i < d.Length; i++) d[i] = (px[i] >> 24 & 255) < 128 ? 0 : 1e6; const double s = 1.4142; Func<int, int, double> at = (x, y) => x < 0 || y < 0 || x >= w || y >= h ? 0 : d[y * w + x];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (d[y * w + x] > 0) d[y * w + x] = Math.Min(d[y * w + x], Math.Min(Math.Min(at(x - 1, y), at(x, y - 1)) + 1, Math.Min(at(x - 1, y - 1), at(x + 1, y - 1)) + s));
+        for (int y = h - 1; y >= 0; y--) for (int x = w - 1; x >= 0; x--) if (d[y * w + x] > 0) d[y * w + x] = Math.Min(d[y * w + x], Math.Min(Math.Min(at(x + 1, y), at(x, y + 1)) + 1, Math.Min(at(x + 1, y + 1), at(x - 1, y + 1)) + s));
+        var o = new double[w * h]; for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (d[y * w + x] > 0) { double sum = 0; for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) sum += at(x + i, y + j); o[y * w + x] = sum / 9; } return o;
+    }
     static void Line(Back b, double y, out int start, out double part) { y = Math.Max(0, Math.Min(b.H - 1.001, (y + .5) / b.Step - .5)); int j = (int)y; start = j * b.W; part = y - j; }
 }
 
@@ -276,9 +314,13 @@ static class Live
             if (any) { N.DwmFlush(); Thread.Sleep(1); } else Thread.Sleep(8); // DwmFlush waits for the next frame on the screen
         }
     }
+    // Windows copies the screen itself in there, and when that memory goes away in the middle of it the whole program would end. The magnifiers are not used again after that; after three times within ten minutes of each other the glass keeps its first picture
+    static int faults; static long fault;
+    [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
+    public static Exception Safe(Action call) { try { call(); return null; } catch (AccessViolationException e) { return e; } }
     static void See(Feed f, Feed[] all)
     {
-        Back b = f.B; RECT win; if (!N.GetWindowRect(f.H, out win)) { b.Over = true; return; } int dx = win.L - f.From.L, dy = win.T - f.From.T; // pop-ups move up when one above them goes
+        Back b = f.B; RECT win; if (faults > 2 || !N.GetWindowRect(f.H, out win)) { b.Over = true; return; } int dx = win.L - f.From.L, dy = win.T - f.From.T; // pop-ups move up when one above them goes
         var r = new RECT { L = b.Left + dx, T = b.Top + dy }; int wide = (b.Wide + 127) / 128 * 128, high = (b.High + 31) / 32 * 32; r.R = r.L + wide; r.B = r.T + high; string size = wide + "x" + high + "#" + all.TakeWhile(o => o != f).Count(o => (o.B.Wide + 127) / 128 == wide / 128 && (o.B.High + 31) / 32 == high / 32); Mag m; // two never share one, or they get each other's picture // in steps: every size needs its own magnifier
         if (!mags.TryGetValue(size, out m)) // never resize a magnifier in use: Windows then crashes the whole program
         {
@@ -288,7 +330,9 @@ static class Live
         }
         var skip = all.Where((o, i) => o == f || !o.B.Over && !o.Stays && (o.Leaves || f.Stays || i > Array.IndexOf(all, f))).Select(o => o.H).ToArray(); string without = string.Join(",", skip); // itself and what came later, which is above it
         if (m.Without != without) { if (!MagSetWindowFilterList(m.H, 0, skip.Length, skip)) { m.Without = null; f.Looked += 200; return; } m.Without = without; }
-        came = false; cur = f; if (!MagSetWindowSource(m.H, r) || !came) { f.Looked += ++f.Lost > 5 ? 1000 : 50; return; } f.Lost = 0; // no picture just now, for example on the lock screen
+        came = false; cur = f; bool done = false; Exception bad = Safe(() => done = MagSetWindowSource(m.H, r));
+        if (bad != null) { long now = clock.ElapsedMilliseconds; faults = now - fault > 600000 ? 1 : faults + 1; fault = now; mags.Clear(); Shell.Log(bad); }
+        if (!done || !came) { f.Looked += ++f.Lost > 5 ? 1000 : 50; return; } f.Lost = 0; // no picture just now, for example on the lock screen
         bool moved = b.X != b.Area.X + dx / b.K || b.Y != b.Area.Y + dy / b.K; if (!moved && Same(f.Px, f.Last)) return; f.Changed = clock.ElapsedMilliseconds;
         bool blur = b.Blurred; if (blur) Soften(f.Px, f.Stride, b.Wide, b.High, ref f.Soft, ref f.Spare); f.Ui.BeginInvoke(DispatcherPriority.Render, (Action)(() => { if (b.Over) return; b.X = b.Area.X + dx / b.K; b.Y = b.Area.Y + dy / b.K; b.Write(f.Px, f.Stride, blur ? f.Soft : null); })).Wait(TimeSpan.FromSeconds(1));
         var old = f.Last; f.Last = f.Px; f.Px = old; // the two take turns, so a look needs no new memory

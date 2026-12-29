@@ -38,7 +38,7 @@ class Dock2
     public Dock2()
     {
         glass = Look.Glass(24 * K, 0, () => Behind, s => new Point(Canvas.GetLeft(glass), Look.H - Below - PanelH - raise));
-        glass.Tint = Colors.White; glass.TintA = Look.Frost(Look.Dark ? .1 : .3); if (glass.TintA > .55) glass.Tint = Look.Dark ? Color.FromRgb(40, 40, 46) : Colors.White; glass.Height = PanelH; Canvas.SetBottom(glass, Below); Canvas.SetLeft(glass, 0);
+        glass.TintA = Look.Frost(Look.Dark ? .1 : .3); double grey = Look.Dark ? glass.TintA : 0; glass.Tint = Color.FromRgb((byte)(255 - 215 * grey), (byte)(255 - 215 * grey), (byte)(255 - 209 * grey)); glass.Height = PanelH; Canvas.SetBottom(glass, Below); Canvas.SetLeft(glass, 0);
         glass.Drawn = Bend; glass.Calm = true; glass.Quiet = false;
         Root.Children.Add(fillOld); Root.Children.Add(fill);
         box.Children.Add(glass); box.RenderTransform = slide; Root.Children.Add(box);
@@ -195,7 +195,7 @@ class Dock2
         var lens = Art.On && Glass.Mode != 0 && key != "bin" ? Lens.Make() : null; // what lies behind the dock once more under the see-through tile, bent at its rim
         if (lens != null) { it.Bent = new ImageBrush { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill }; it.Lens = lens; it.G.Children.Add(new System.Windows.Shapes.Rectangle { Fill = it.Bent, Effect = lens, IsHitTestVisible = false }); }
         it.G.Children.Add(b); it.G.Children.Add(shade);
-        it.Dot = new StackPanel { Orientation = Orientation.Horizontal, Width = 0, Height = 4, IsHitTestVisible = false }; Canvas.SetBottom(it.Dot, Below + 4); it.Dot.CacheMode = new BitmapCache(Shell.Scale); // their soft edges are drawn once and not for every frame
+        it.Dot = new StackPanel { Orientation = Orientation.Horizontal, Width = 0, Height = 4, IsHitTestVisible = false }; Canvas.SetBottom(it.Dot, Below + 4);
         b.PreviewMouseDown += (s, e) => tip.Visibility = Visibility.Collapsed; // gone before what opens takes its picture of the screen
         if (menu != null) b.MouseRightButtonUp += (s, e) => { Pop.Menu("dock" + key, it.X, Look.H - Below - Under - raise - Base * it.S - 8, true, menu(it)); tip.Visibility = Visibility.Collapsed; e.Handled = true; };
         box.Children.Add(it.G); box.Children.Add(it.Dot); return it;
@@ -241,11 +241,17 @@ class Dock2
 
     // one dot for every window; they move closer together when there are many
     public static double Pitch(int n) { return Math.Min(7, (Base - 2) / n); }
+    // the dark edge that keeps a dot visible on white is painted. As a shadow kept on the graphics card (BitmapCache) it once went bad there, and Windows then dropped every frame with a dot in it: the dock stood still halfway up
+    static Brush Halo(double d, double edge)
+    {
+        double all = d / 2 + edge, rim = d / 2 / all, soft = .4 / all; Color c = ((SolidColorBrush)Look.Fg).Color; Func<double, byte, GradientStop> dark = (at, a) => new GradientStop(Color.FromArgb(a, 0, 0, 0), at);
+        var b = new RadialGradientBrush(new GradientStopCollection { new GradientStop(c, 0), new GradientStop(c, rim - soft), dark(Math.Min(1, rim + soft), 80), dark((1 + rim) / 2, 28), dark(1, 0) }); b.Freeze(); return b;
+    }
     void Dots(DockItem it)
     {
         int n = Opt.Get("dock dots", true) ? it.Wins.Count : 0; if (n == it.Dot.Children.Count) return;
-        it.Dot.Children.Clear(); it.Dot.Width = n == 0 ? 0 : n * Pitch(n); double d = n == 0 ? 0 : Math.Min(4, Pitch(n) * .7);
-        for (int i = 0; i < n; i++) it.Dot.Children.Add(new Ellipse { Width = d, Height = d, Fill = Look.Fg, Effect = Look.Dark ? new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 2, ShadowDepth = 0, Opacity = .9 } : null, Margin = new Thickness((Pitch(n) - d) / 2, 0, (Pitch(n) - d) / 2, 0) });
+        it.Dot.Children.Clear(); it.Dot.Width = n == 0 ? 0 : n * Pitch(n); if (n == 0) return; double d = Math.Min(4, Pitch(n) * .7), edge = Look.Dark ? Math.Min(2, Pitch(n) - d) : 0, side = (Pitch(n) - d) / 2 - edge; Brush b = edge > 0 ? Halo(d, edge) : Look.Fg;
+        for (int i = 0; i < n; i++) it.Dot.Children.Add(new Ellipse { Width = d + 2 * edge, Height = d + 2 * edge, Fill = b, Margin = new Thickness(side, -edge, side, -edge) });
         if (Items.Count > 0) Hook();
     }
 
@@ -265,7 +271,8 @@ class Dock2
     public bool Calling { get { return Items.Any(i => i.Asks != null); } } // an auto-hidden dock stays out meanwhile
     public void Call(List<IntPtr> who) { foreach (var it in Items) { var mine = it.Wins.Select(w => w.H).Where(who.Contains).ToList(); if (mine.Count > 0) { it.Asks = mine; it.Bounce = DateTime.UtcNow; Hook(); } } }
     public Rect Area { get { double w = Items.Sum(i => i.Cell) + 2 * Pad; return new Rect((Look.W - w) / 2, Look.H - Below - PanelH, w, PanelH + Below); } }
-    public bool Hidden { get { return hidden; } }
+    public bool Hidden { get { return hidden; } } public double Foot { get { return Below + raise; } }
+    public void Give(bool way) { box.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(way ? 0 : 1, TimeSpan.FromSeconds(.25))); } // way: something else takes its place for a moment
 
     // half a second, like the Mac's own auto-hide
     public void Place(bool h, double up)

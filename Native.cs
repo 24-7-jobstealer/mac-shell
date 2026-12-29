@@ -109,6 +109,13 @@ static class N
 
     public static bool InFront(IntPtr h) { return GetAncestor(GetForegroundWindow(), 3) == h; } // it or a dialog of its own
     public static IntPtr Over(POINT p) { return WindowFromPoint(p); }
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] public static extern bool GetKeyboardState(byte[] s);
+    [DllImport("user32.dll")] public static extern bool SetKeyboardState(byte[] s);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int ToUnicodeEx(int vk, int scan, byte[] state, StringBuilder s, int n, int flags, IntPtr layout);
+    [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(int thread);
+    public static IntPtr Layout(IntPtr h) { int p; return GetKeyboardLayout(GetWindowThreadProcessId(h, out p)); }
+    public static bool Reachable(IntPtr h) { IntPtr p = OpenProcess(0x400, false, Pid(h)); if (p == IntPtr.Zero) return false; CloseHandle(p); return true; } // no for admin programs
     public static IntPtr At(POINT p) { return GetAncestor(WindowFromPoint(p), 2); }
     public static string Title(IntPtr h) { var s = new StringBuilder(300); GetWindowText(h, s, 300); return s.ToString(); }
     public static string Class(IntPtr h) { var s = new StringBuilder(200); GetClassName(h, s, 200); return s.ToString(); }
@@ -172,6 +179,7 @@ static class N
     public static bool Unseen(IntPtr h, bool on) { return SetWindowDisplayAffinity(h, on ? 0x11 : 0); } // left out of pictures of the screen, still there for the eye
     public static void KeepInPeek(IntPtr h) { int yes = 1; DwmSetWindowAttribute(h, 12, ref yes, 4); } // stays visible while other windows turn to glass
 
+    public static void NoEdge(IntPtr h) { int none = unchecked((int)0xFFFFFFFE); DwmSetWindowAttribute(h, 34, ref none, 4); } // without the thin line Windows draws around rounded windows
     public static void Round(IntPtr h) { int v = 2; DwmSetWindowAttribute(h, 33, ref v, 4); } // Windows 11 rounds the corners
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr p, int code);
@@ -239,6 +247,7 @@ static class Taskbar
 {
     static readonly string StateFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "taskbar-state.txt");
 
+    public static bool There { get { return N.FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null) != IntPtr.Zero; } }
     static APPBARDATA Data() { return new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = N.FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null) }; }
     static int GetState() { var d = Data(); return (int)N.SHAppBarMessage(4, ref d); }
     static void SetState(int s) { var d = Data(); d.lParam = (IntPtr)s; N.SHAppBarMessage(10, ref d); }
@@ -292,7 +301,7 @@ static class Taskbar
     // runs in a second process: waits for the main one to end, however it ends
     public static void Watch(int pid)
     {
-        try { using (var p = Process.GetProcessById(pid)) p.WaitForExit(); } catch (ArgumentException) { }
+        using (var locked = LockScreen.Sign()) { try { using (var p = Process.GetProcessById(pid)) p.WaitForExit(); } catch (ArgumentException) { } if (locked.WaitOne(0)) { LockScreen.Real(); locked.Reset(); } else WinL.Left(); } // it ended while its lock screen was up
         if (File.Exists(StateFile)) Restore();
     }
 }

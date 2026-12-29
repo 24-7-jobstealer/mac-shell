@@ -18,9 +18,12 @@ class App
     {
         // started by its app name, File Explorer does nothing while it has a window open
         string what = Launch.EndsWith("\\Microsoft.Windows.Explorer", StringComparison.OrdinalIgnoreCase) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe") : Launch;
-        try { Process.Start(new ProcessStartInfo(what) { UseShellExecute = true }); }
-        catch (System.ComponentModel.Win32Exception e) { if (e.NativeErrorCode != 1223) Shell.Say("Could not open " + Name + ".\n" + e.Message); } // 1223: the user said no to the admin prompt
-        catch (FileNotFoundException e) { Shell.Say("Could not open " + Name + ".\n" + e.Message); }
+        Shell.Leave(() =>
+        {
+            try { Process.Start(new ProcessStartInfo(what) { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception e) { if (e.NativeErrorCode != 1223) Shell.Say("Could not open " + Name + ".\n" + e.Message); } // 1223: the user said no to the admin prompt
+            catch (FileNotFoundException e) { Shell.Say("Could not open " + Name + ".\n" + e.Message); }
+        });
     }
 }
 

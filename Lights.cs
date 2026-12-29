@@ -15,7 +15,7 @@ class Light : Overlay
     readonly Border patch = new Border(); readonly Ellipse[] dots = new Ellipse[3]; readonly Path[] signs = new Path[3];
     static readonly string[] Colors3 = { "#FF5F57", "#28C840", "#FEBC2E" }, Names = { "Close", "Minimize", "Zoom" };
     static readonly string[] Signs = { "M0,0 L6,6 M6,0 L0,6", "M0,3 L7,3", "M0,2 L0,6.5 L4.5,6.5 Z M2.5,0 L7,0 L7,4.5 Z" };
-    public readonly IntPtr Target; public RECT Area, Bounds; public bool Zoomed, Focused; public DateTime Sized = DateTime.UtcNow; public bool Sure; public int Stale = 3; // Sized: when it was last measured or resized; Sure: measured again since then; Stale: how many more times to look at the title bar's colour
+    public readonly IntPtr Target; public RECT Area, Bounds; public bool Zoomed, Focused; public DateTime Sized = DateTime.UtcNow; public bool Sure; public bool Guess; public int Stale = 3; // Guess: the app did not answer yet, so the place is the one Windows knows; Sized: when it was last measured or resized; Sure: measured again since then; Stale: how many more times to look at the title bar's colour
 
     public Light(IntPtr target, bool min, bool max) : base(new Grid(), -400, -400, 100, 30, "Window buttons")
     {
@@ -89,16 +89,17 @@ static class Lights
         return System.IO.Path.GetFileName(exe).StartsWith("Discord", StringComparison.OrdinalIgnoreCase) && new[] { 18, 54, 90 }.All(x => hit(w.R - x, w.T + 14) == 1);
     }
 
-    static bool Find(IntPtr h, RECT w, out RECT area, out bool min, out bool max)
+    static bool Find(IntPtr h, RECT w, out RECT area, out bool min, out bool max, out bool guess)
     {
-        RECT r, o; bool known = N.ButtonBounds(h, out r) && r.R - r.L >= 90; N.GetWindowRect(h, out o);
+        guess = false; RECT r, o; bool known = N.ButtonBounds(h, out r) && r.R - r.L >= 90; N.GetWindowRect(h, out o);
         if (Find((x, y) => N.HitTest(h, x, y), w, out area, out min, out max))
         {
             if (known && min && o.L + r.L > w.L) area.L = Math.Min(area.L, o.L + r.L); // older windows draw wider buttons than they answer for
             return true;
         }
         if (Drawn(N.ExePath(N.Pid(h)), (x, y) => N.HitTest(h, x, y), w, out area)) return min = max = true;
-        if (N.HitTest(h, w.R - 20, w.T + 14) < 0 || !known) return false; // File Explorer only tells Windows' own compositor
+        if (!known) return false; // File Explorer only tells Windows' own compositor
+        guess = N.HitTest(h, w.R - 20, w.T + 14) < 0; // an app that is still starting is too busy to answer, for many seconds in a big one
         area = new RECT { L = o.L + r.L, T = w.T, R = w.R, B = Math.Max(w.T + 30, o.T + r.B) }; min = max = true;
         if (N.Class(h) == "CabinetWClass") area.B = w.T + 40; // its tab strip is taller than it says
         return area.L > w.L && area.L < w.R - 60;
@@ -140,8 +141,8 @@ static class Lights
     // a window that is still snapping into place answers with half-finished buttons, so keep measuring until it has been still for a while
     static void Check(Light l)
     {
-        RECT a; bool min, max; if (!Find(l.Target, l.Bounds, out a, out min, out max)) return;
-        if (!a.Equals(l.Area)) Drop(l.Target); else l.Sure = DateTime.UtcNow - l.Sized > TimeSpan.FromSeconds(2);
+        RECT a; bool min, max, guess; if (!Find(l.Target, l.Bounds, out a, out min, out max, out guess)) { if (l.Guess) { none[l.Target] = round + 3; Drop(l.Target); } return; } if (guess) return;
+        if (!a.Equals(l.Area) || l.Guess && !(min && max)) { Drop(l.Target); return; } l.Guess = false; l.Sure = DateTime.UtcNow - l.Sized > TimeSpan.FromSeconds(2);
     }
 
     // one light per visible window, right above it in the stack
@@ -155,13 +156,13 @@ static class Lights
         foreach (IntPtr h in live)
         {
             Light l; int retry; if (all.TryGetValue(h, out l)) Follow(l);
-            if (all.TryGetValue(h, out l) && !l.Sure) Check(l);
+            if (all.TryGetValue(h, out l) && !l.Sure && (!l.Guess || round % 3 == 0)) Check(l); // asking a busy one takes a moment, so not every time
             if (!all.TryGetValue(h, out l))
             {
                 if (none.TryGetValue(h, out retry) && round < retry) continue;
-                RECT b = N.Bounds(h), a; bool min, max;
-                if (!Suits(h) || !Find(h, b, out a, out min, out max)) { none[h] = round + 3; continue; }
-                l = new Light(h, min, max) { Bounds = b, Zoomed = N.IsZoomed(h), Focused = h == front }; all[h] = l; l.Area = a; l.Paint(false); l.Match(); l.Show(); l.Move(a, true);
+                RECT b = N.Bounds(h), a; bool min, max, guess;
+                if (!Suits(h) || !Find(h, b, out a, out min, out max, out guess)) { none[h] = round + 3; continue; }
+                l = new Light(h, min, max) { Guess = guess, Bounds = b, Zoomed = N.IsZoomed(h), Focused = h == front }; all[h] = l; l.Area = a; l.Paint(false); l.Match(); l.Show(); l.Move(a, true);
             }
             else l.Move(l.Area, true);
             if (l.Focused != (h == front)) { l.Focused = h == front; l.Stale = 3; l.Paint(false); }

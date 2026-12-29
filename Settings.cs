@@ -23,8 +23,8 @@ static class Settings
     public static IntPtr H { get; private set; }
 
     static readonly string[][] Pages = { // name, picture, colours
-        new[] { "General", "\uE713", "#A0A4AE", "#6E727C" }, new[] { "Appearance", "\uE790", "#5AA9FF", "#2F6FE0" }, new[] { "Dock", "\uE90E", "#5A5C66", "#26272C" }, new[] { "Menu Bar", "\uE700", "#7D8CF5", "#4A57D8" }, new[] { "Notifications", "\uE7E7", "#FF6A5E", "#E0382C" },
-        new[] { "Windows", "\uE7C4", "#5AD1A0", "#1E9E75" }, new[] { "Search", "\uE721", "#A9B4C6", "#6C7689" }, new[] { "Hot Corners", "\uE740", "#C58BF2", "#8B45CF" }, new[] { "Extras", "\uE734", "#FFB340", "#F08A00" }, new[] { "About", "\uE946", "#A0A4AE", "#6E727C" } };
+        new[] { "Profile", "\uE77B", "#6FA8FF", "#3D6BE5" }, new[] { "General", "\uE713", "#A0A4AE", "#6E727C" }, new[] { "Appearance", "\uE790", "#5AA9FF", "#2F6FE0" }, new[] { "Dock", "\uE90E", "#5A5C66", "#26272C" }, new[] { "Menu Bar", "\uE700", "#7D8CF5", "#4A57D8" }, new[] { "Notifications", "\uE7E7", "#FF6A5E", "#E0382C" },
+        new[] { "Windows", "\uE7C4", "#5AD1A0", "#1E9E75" }, new[] { "Search", "\uE721", "#A9B4C6", "#6C7689" }, new[] { "Hot Corners", "\uE740", "#C58BF2", "#8B45CF" }, new[] { "Extras", "\uE734", "#FFB340", "#F08A00" }, new[] { "Experimental", "\uF196", "#E77CC4", "#B8368F" }, new[] { "About", "\uE946", "#A0A4AE", "#6E727C" } };
 
     // ---- the lines
     static List<Pref> all;
@@ -35,12 +35,13 @@ static class Settings
         Func<string, string, string, string, string, double[], Func<double, string>, string, Action, Pref> num = (p, g, t, h, name, r, show, words, after) => new Pref { Page = p, Group = g, Text = t, Hint = h, Words = words, Names = new[] { name }, Make = () => Slide(t, name, r[0], r[1], r[2], r[3], show, after) };
         Func<string, string, string, string, string, string, string[][], string, Action, Pref> pick = (p, g, t, h, name, normal, l, words, after) => new Pref { Page = p, Group = g, Text = t, Hint = h, Words = words, Names = new[] { name }, Make = () => Choice(t, name, normal, l, after) };
         Func<double, string> percent = v => Math.Round(v * 100) + "%", px = v => v + " px"; Action sample = Banner.Sample;
+        Func<Pref, string[][], Pref> with = (x, info) => { x.Info = info; return x; };
 
         yield return new Pref { Page = "General", Group = "", Text = "Start with Windows", Hint = "Opens MacShell when you sign in", Words = "startup login autostart boot", Names = new string[0], Make = () => Toggle("Start with Windows", Shell.AutoStart, v => Shell.AutoStart = v) };
         yield return new Pref { Page = "General", Group = "", Text = "Show in the Start menu", Hint = "Also lets Windows Search find it", Words = "app shortcut list", Names = new string[0], Make = () => Toggle("Show in the Start menu", Shell.InMenu, v => Shell.InMenu = v) };
         yield return on("General", "", "Windows key opens Search", "Ctrl+Esc still opens the Start menu", "windows key search", true, "spotlight start button win");
         yield return new Pref { Page = "General", Group = "Back to Windows", Text = "Quit MacShell", Hint = "Puts the Windows taskbar back. Ctrl+Alt+Q does the same", Words = "exit close stop", Names = new string[0], Make = () => Push("Quit", Shell.Leave) };
-        yield return new Pref { Page = "General", Group = "Back to Windows", Text = "Reset all settings", Hint = "Your dock icons stay", Words = "default restore", Names = new string[0], Make = () => Push("Reset\u2026", () => { if (!Shell.Ask("Put every MacShell setting back to normal?")) return; Opt.Reset(n => n != "start menu"); Shell.Refresh(); Draw(); }) };
+        yield return new Pref { Page = "General", Group = "Back to Windows", Text = "Reset all settings", Hint = "Your dock icons stay", Words = "default restore", Names = new string[0], Make = () => Push("Reset\u2026", () => { if (!Shell.Ask("Put every MacShell setting back to normal?")) return; Normal(n => n != "start menu"); }) };
 
         yield return pick("Appearance", "", "Appearance", "", "look", "auto", new[] { new[] { "auto", "Same as Windows" }, new[] { "light", "Light" }, new[] { "dark", "Dark" } }, "theme dark mode light mode", null);
         yield return new Pref { Page = "Appearance", Group = "", Text = "Accent colour", Hint = "Switches, sliders and whatever is selected", Words = "color highlight tint", Names = new[] { "accent" }, Make = Swatches };
@@ -48,7 +49,8 @@ static class Settings
         yield return new Pref { Page = "Appearance", Group = "Glass", Text = "Glass effect", Hint = "", Words = "liquid blur transparency disable disengage performance speed live off light realtime", Names = new[] { "glass mode" },
             Info = new[] { new[] { "Off", "Plain, solid panels. Takes nothing from your PC." }, new[] { "Light", "Soft frosted glass. Takes very little, so it suits any PC." }, new[] { "Realtime", "Clear glass that bends whatever is behind it, live. Takes the most: weaker processors and graphics cards may struggle. With strong hardware you don't need to worry about it." } },
             Make = () => Steps("Glass effect", "glass mode", "realtime", new[] { new[] { "off", "Off" }, new[] { "light", "Light" }, new[] { "realtime", "Realtime" } }) };
-        yield return num("Appearance", "Glass", "Glass", "Left is clear, right is milky and easier to read", "glass", new[] { 0, 0, 1, .05 }, percent, "transparency blur liquid opacity tint", null);
+        yield return num("Appearance", "Glass", "Dock", "The dock, the top bar and glass icons. Left is fully clear, right is solid", "glass", new[] { 0, 0, 1, .05 }, percent, "glass transparency blur liquid opacity tint", null);
+        yield return num("Appearance", "Glass", "Menus", "Menus, notifications, widgets and search. Further right is easier to read", "menu glass", new[] { .7, 0, 1, .05 }, percent, "glass transparency blur liquid opacity tint pop-ups notification centre readable", null);
 
         yield return num("Dock", "Size", "Icon size", "Shrinks by itself when the dock gets too full", "dock size", new[] { 52.0, 28, 96, 2 }, px, "bigger smaller", null);
         yield return on("Dock", "Size", "Magnification", "Icons grow under the pointer", "dock magnify", true, "zoom");
@@ -56,6 +58,7 @@ static class Settings
         yield return num("Dock", "Size", "Height", "How far the dock sits above the bottom of the screen", "dock height", new[] { 12.0, 0, 100, 2 }, px, "position gap distance higher lower raise bottom edge up", null);
         yield return on("Dock", "Behaviour", "Automatically hide the dock", "Comes out when the pointer touches the bottom edge", "hide dock", false, "auto hide");
         yield return new Pref { Page = "Dock", Group = "Behaviour", Text = "Let windows go under the dock", Hint = "The dock floats over full-height windows", Words = "float overlap", Names = new[] { "windows under dock" }, Make = () => Toggle("Let windows go under the dock", Opt.Get("windows under dock", false), v => { Opt.Set("windows under dock", v); if (v) Opt.Set("hide dock", false); Shell.Refresh(); if (v) Draw(); }) };
+        yield return on("Dock", "Behaviour", "Show over fullscreen apps", "Hold the pointer at the bottom edge for a moment, or open Search, and the dock comes over the app", "fullscreen dock", true, "game video full screen");
         yield return on("Dock", "Behaviour", "Previews of an app's windows", "When you rest on an open app, like the Windows taskbar", "dock previews", true, "hover thumbnails");
         yield return on("Dock", "Behaviour", "Dots under open apps", "One for every window", "dock dots", true, "indicator");
         yield return on("Dock", "In the dock", "Launcher", "", "dock launcher", true, "launchpad apps");
@@ -65,6 +68,7 @@ static class Settings
 
         yield return num("Menu Bar", "", "Height", "Text and symbols grow with it", "bar height", new[] { 28.0, 22, 44, 1 }, px, "size text bigger", null);
         yield return on("Menu Bar", "", "Automatically hide the menu bar", "Comes down when the pointer touches the top edge", "hide menu bar", false, "auto hide");
+        yield return on("Menu Bar", "", "Show over fullscreen apps", "Hold the pointer at the top edge for a moment and the bar drops over the app", "fullscreen bar", true, "game video full screen");
         yield return on("Menu Bar", "Clock", "Day of the week", "", "bar weekday", true, "date time");
         yield return on("Menu Bar", "Clock", "Date", "", "bar date", true, "day month time");
         yield return on("Menu Bar", "Clock", "24-hour time", "", "bar 24 hours", true, "am pm");
@@ -91,6 +95,9 @@ static class Settings
         yield return num("Windows", "Window buttons", "Size", "", "circle size", new[] { 12.0, 10, 18, 1 }, px, "circles bigger", null);
         yield return on("Windows", "Window buttons", "Colour in every window", "Off: grey in windows that are not in front", "circle colours", false, "circles");
         yield return on("Windows", "Switching", "Stage Manager for Alt+Tab", "Off: the Windows switcher", "stage manager", true, "alt tab switcher");
+        yield return on("Windows", "Switching", "Stage Manager animation", "Your window shrinks into its card, and the chosen one grows back out", "stage animation", true, "alt tab motion transition");
+
+        yield return new Pref { Page = "Profile", Group = "", Text = "Profile", Hint = "", Words = "picture photo avatar name user account lock screen face", Names = Profile.Names, Make = Profile.Stage };
 
         yield return num("Search", "", "Width", "", "search width", new[] { 680.0, 480, 1000, 20 }, px, "size", null);
         yield return num("Search", "", "Results of each kind", "", "search results", new[] { 5.0, 3, 8, 1 }, v => v + "", "number many", null);
@@ -100,10 +107,20 @@ static class Settings
 
         yield return new Pref { Page = "Hot Corners", Group = "", Text = "Hot Corners", Hint = "", Words = "push pointer mouse edge screen corner", Names = Corners.Names, Make = CornerPicker };
 
-        yield return on("Extras", "", "Dynamic Island", "Appears at the top while music plays. Drag it anywhere; at an edge or in the top bar it turns into a small arrow, on the dock it goes away and pauses the music", "island", true, "music notch pill now playing song");
+        yield return on("Extras", "", "Dynamic Island", "Appears at the top while music plays. Drag it anywhere; at an edge or in the top bar it turns into a small arrow, on the red glass at the bottom it closes and pauses the music", "island", true, "music notch pill now playing song");
+        yield return on("Extras", "", "Music videos in the full-screen player", "Shows the YouTube video your browser plays in place of the cover, while its tab is in front in a window that is not minimised, and loads the large cover from YouTube", "song video", true, "music video youtube clip movie song");
+        yield return on("Extras", "", "Lyrics in the full-screen player", "Click the cover in the Dynamic Island to open it. Sends the title and artist of the song to lrclib.net, and to lyrics.ovh if it is not there. For music videos SponsorBlock says where the song starts, without being told which video it is", "song lyrics", true, "music words karaoke text song");
         yield return on("Extras", "", "Volume display", "Shows MacShell's own when you press the volume keys", "volume display", true, "sound osd keys");
         yield return pick("Extras", "", "Volume display position", "", "volume place", "top", new[] { new[] { "top", "Top right" }, new[] { "bottom", "Bottom centre" } }, "sound osd", () => Volume.Show());
         yield return on("Extras", "", "Quick Look", "Point at a file or folder in File Explorer and press Space to see what is in it", "quick look", true, "preview space file explorer");
+
+        // new, not sure to work on every PC, or in need of something set up first. All of it is off until it is switched on; the animation only matters with the lock screen
+        yield return with(on("Experimental", "Lock screen", "Mac-style lock screen", "What Lock Screen in the Apple menu opens: MacShell's own, with a glass clock and widgets. Off: the one of Windows", "mac lock screen", false, "sign in login startup password wallpaper picture"), new[] { new[] { "Setting it up", "Nothing to do, if your Windows account has a password." }, new[] { "Good to know", "It is a window on top of everything, so the lock of Windows is stronger. If this one cannot stay in front, that one takes over. A PIN, fingerprint or face only works there." } });
+        yield return new Pref { Page = "Experimental", Group = "Lock screen", Text = "Win+L opens it too", Info = new[] { new[] { "Setting it up", "Switch it on and click Yes, once, when Windows asks for permission." }, new[] { "Good to know", "Windows' own lock is off while MacShell runs. After a power cut it stays off until MacShell runs again. Better not on a PC other people can get to." } }, Hint = "And when the PC sleeps. Windows gets its own lock back when you quit MacShell", Words = "windows key shortcut lock sleep", Names = new[] { "lock win l" },
+            Make = () => Toggle("Win+L opens it too", WinL.Wanted, async v => { if (v && !Opt.Get("mac lock screen", false)) Opt.Set("mac lock screen", true); if (await WinL.Switch(v) != v) Shell.Log(new Exception("Win+L was not switched")); Shell.Refresh(); if (win != null) Draw(); }) };
+        yield return new Pref { Page = "Experimental", Group = "Lock screen", Text = "Show it when Windows starts", Info = new[] { new[] { "Setting it up", "Windows has to sign you in by itself. Press Windows+R, type netplwiz and untick \u201CUsers must enter a user name and password\u201D. If that is missing, first turn off \u201COnly allow Windows Hello sign-in\u201D in the Windows settings under Accounts, Sign-in options." }, new[] { "Good to know", "Your desktop can be seen for a moment before the lock screen. Behind it, whoever turned on the PC is already signed in." } }, Hint = "Only makes sense when Windows signs you in by itself", Words = "startup boot login automatic sign in", Names = new[] { "lock at start" }, Make = () => Toggle("Show it when Windows starts", Opt.Get("lock at start", false), v => { try { AtStart.Switch(v); } catch (Exception e) { Shell.Log(e); Opt.Set("lock at start", false); } Shell.Refresh(); if (win != null) Draw(); }) };
+        yield return on("Experimental", "Lock screen", "Lock screen animation", "Slides down over your desktop when you lock, and back up when you unlock", "lock animation", true, "lock slide motion transition");
+        yield return with(on("Experimental", "Dynamic Island", "Dynamic Island over fullscreen apps", "Also shows it over games and videos that fill the screen", "island fullscreen", false, "music game video full screen"), new[] { new[] { "Setting it up", "Nothing to do." }, new[] { "Good to know", "It does not show in games that take over the whole screen for themselves (exclusive fullscreen). Set those to borderless." } });
 
         yield return new Pref { Page = "About", Group = "", Text = "About MacShell", Hint = "", Words = "version", Names = new string[0], Make = AboutBox };
     }
@@ -180,6 +197,7 @@ static class Settings
         }
         content.Children.Clear(); title.Text = q == "" ? page : "Results for \u201C" + q + "\u201D";
         var show = q == "" ? All.Where(x => x.Page == page).ToList() : Search(q).Take(12).ToList(); if (show.Count == 0) { var none = Look.T("Nothing here matches. The Windows settings are in Search: tap the Windows key.", 13, Look.Dim); none.TextWrapping = TextWrapping.Wrap; none.Margin = new Thickness(4, 14, 0, 0); content.Children.Add(none); return; }
+        if (q == "" && page == "Experimental") { var n = Look.T("New things that may not work the same on every PC, and things that need setting up first. They stay off until you switch them on, and you can switch them off again at any time. Rest on the i to see what each one needs.", 12.5, Look.Dim); n.TextWrapping = TextWrapping.Wrap; n.Margin = new Thickness(4, 4, 4, 0); content.Children.Add(n); }
         foreach (var g in show.GroupBy(x => q == "" ? x.Group : x.Page))
         {
             if (g.Key != "") { var h = Look.T(g.Key, 13, Look.Fg, true); h.Margin = new Thickness(4, 18, 0, 7); content.Children.Add(h); } else content.Children.Add(new Border { Height = 6 });
@@ -187,11 +205,17 @@ static class Settings
             foreach (var x in g) { if (!first) box.Children.Add(new Border { Height = 1, Background = Look.Line, Margin = new Thickness(14, 0, 14, 0) }); first = false; box.Children.Add(Row(x)); }
         }
         var names = show.SelectMany(x => x.Names).ToList();
-        if (q == "" && names.Count > 0) { var r = Push("Reset This Page", () => { Opt.Reset(names.Contains); Shell.Refresh(); Draw(); }); r.HorizontalAlignment = HorizontalAlignment.Right; r.Margin = new Thickness(0, 16, 0, 0); content.Children.Add(r); }
+        if (q == "" && names.Count > 0) { var r = Push("Reset This Page", () => Normal(names.Contains)); r.HorizontalAlignment = HorizontalAlignment.Right; r.Margin = new Thickness(0, 16, 0, 0); content.Children.Add(r); }
     }
+    static void Normal(Func<string, bool> which)
+    {
+        if (which("lock at start") && Opt.Get("lock at start", false)) try { AtStart.Switch(false); } catch (Exception e) { Shell.Log(e); } // Windows has a task for it, which would stay
+        Opt.Reset(which); Shell.Refresh(); Draw();
+    }
+    public static bool Whole { get { return All.All(x => Pages.Any(p => p[0] == x.Page)) && Pages.All(p => All.Any(x => x.Page == p[0])); } } // for the self-check: no line without a page and no empty page
     static FrameworkElement Row(Pref x)
     {
-        var control = x.Make(); if (x.Page == "Hot Corners" || x.Page == "About" || x.Text == "Icon style") return control;
+        var control = x.Make(); if (x.Page == "Hot Corners" || x.Page == "About" || x.Page == "Profile" || x.Text == "Icon style") return control;
         var d = new DockPanel { MinHeight = 44, Margin = new Thickness(14, 5, 14, 5) }; control.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(control, Dock.Right); d.Children.Add(control);
         var t = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) }; var name = new StackPanel { Orientation = Orientation.Horizontal }; name.Children.Add(Look.T(x.Text, 13, Look.Fg)); if (x.Info != null) name.Children.Add(Info(x)); t.Children.Add(name); if (x.Hint != "") { var h = Look.T(x.Hint, 11.5, Look.Dim); h.TextWrapping = TextWrapping.Wrap; h.Margin = new Thickness(0, 1, 0, 0); t.Children.Add(h); } d.Children.Add(t); return d;
     }
@@ -252,7 +276,7 @@ static class Settings
         Action set = null; set = () => { if (Mouse.LeftButton == MouseButtonState.Pressed) { Later(name, set); return; } string v = list[(int)Math.Round(s.Value)][0]; Opt.Put(name, v == normal ? null : v); Shell.Refresh(); }; // still being dragged: the new look draws this window anew, and the knob would be lost
         s.ValueChanged += (o, e) => { see(); Later(name, set); }; return g;
     }
-    static Button Push(string text, Action act)
+    public static Button Push(string text, Action act)
     {
         var b = Look.B(new Border { CornerRadius = new CornerRadius(7), Background = Field, BorderBrush = Look.Line, BorderThickness = new Thickness(1), Padding = new Thickness(12, 4, 12, 5), Child = Look.T(text, 12.5) }, act, text); b.Padding = new Thickness(0); return b;
     }
@@ -298,7 +322,7 @@ static class Settings
     {
         var s = new StackPanel { Margin = new Thickness(20, 24, 20, 22), HorizontalAlignment = HorizontalAlignment.Center }; var pic = Look.Logo(); pic.Width = pic.Height = 84; s.Children.Add(pic);
         Action<string, double, Brush, bool> add = (t, size, b, bold) => { var x = Look.T(t, size, b, bold); x.HorizontalAlignment = HorizontalAlignment.Center; x.TextAlignment = TextAlignment.Center; x.TextWrapping = TextWrapping.Wrap; x.MaxWidth = 460; x.Margin = new Thickness(0, size > 15 ? 12 : 4, 0, 0); s.Children.Add(x); };
-        add("MacShell", 20, Look.Fg, true); add("Version " + Shell.Version, 12.5, Look.Dim, false); add("A macOS look for Windows. Windows itself stays as it is underneath, and everything goes back to normal when you quit.", 12.5, Look.Dim, false);
+        add("MacShell", 20, Look.Fg, true); add("Version " + Shell.Version + ", built " + System.IO.File.GetLastWriteTime(System.Reflection.Assembly.GetExecutingAssembly().Location).ToString("d MMM yyyy, HH:mm"), 12.5, Look.Dim, false); add("A macOS look for Windows. Windows itself stays as it is underneath, and everything goes back to normal when you quit.", 12.5, Look.Dim, false);
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 16, 0, 0) }; var a1 = Push("Open Its Folder", () => Shell.Run(AppDomain.CurrentDomain.BaseDirectory)); a1.Margin = new Thickness(0, 0, 8, 0); row.Children.Add(a1); row.Children.Add(Push("About This PC", () => Shell.Run("ms-settings:about"))); s.Children.Add(row); return s;
     }
 }

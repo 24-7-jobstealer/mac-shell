@@ -15,7 +15,7 @@ static class Corners
     public static readonly Item[] Actions = {
         new Item { Key = "none", Text = "Nothing" }, new Item { Key = "windows", Text = "Mission Control", Do = () => N.Keys(0x5B, 0x09) }, new Item { Key = "desktop", Text = "Show Desktop", Do = () => N.Keys(0x5B, 0x44) },
         new Item { Key = "launcher", Text = "Launcher", Do = () => Pop.Launcher() }, new Item { Key = "search", Text = "Search", Do = () => Pop.Search() }, new Item { Key = "notices", Text = "Notification Centre", Do = () => Pop.Notices(Shell.Under()) }, new Item { Key = "control", Text = "Control Centre", Do = () => Pop.ControlCentre(Shell.Under()) },
-        new Item { Key = "screenoff", Text = "Turn Screen Off", Do = () => N.PostMessage((IntPtr)0xFFFF, 0x112, (IntPtr)0xF170, (IntPtr)2) }, new Item { Key = "lock", Text = "Lock Screen", Do = () => N.LockWorkStation() } };
+        new Item { Key = "screenoff", Text = "Turn Screen Off", Do = () => N.PostMessage((IntPtr)0xFFFF, 0x112, (IntPtr)0xF170, (IntPtr)2) }, new Item { Key = "lock", Text = "Lock Screen", Do = LockScreen.Open } };
 
     static DateTime? since; static int at = -1; static bool done;
     // which corner a point is in, or -1. Only corners with nothing beyond them: between two monitors the pointer just crosses over
@@ -46,12 +46,12 @@ static class Volume
     {
         float v = Sys.Volume(0); if (v < 0) return;
         if (vk == 0xAD) Sys.Mute(0, !Sys.Muted(0)); else { Sys.SetVolume(0, Math.Max(0, Math.Min(1, Math.Round(v * 50 + (vk == 0xAF ? 1 : -1)) / 50))); if (Sys.Muted(0) && vk == 0xAF) Sys.Mute(0, false); }
-        Show();
+        if (!LockScreen.On) Show();
     }
     public static void Show()
     {
         float v = Sys.Volume(0); if (v < 0) return; bool mute = Sys.Muted(0) || v < .005; Rect s = Shell.Under(); bool top = Opt.Text("volume place", "top") == "top";
-        double w = top ? 276 : 216, h = top ? 54 : 64, x = top ? s.Right - w - 12 : s.X + (s.Width - w) / 2, y = top ? s.Y + Bar.Height + 8 + (s.X == 0 && s.Y == 0 ? Banner.Deep : 0) : s.Bottom - Dock2.Strip - h - 40; string key = x + "," + y + "," + Look.Dark + Look.KeyHex + Opt.Text("glass", "");
+        double w = top ? 276 : 216, h = top ? 54 : 64, x = top ? s.Right - w - 12 : s.X + (s.Width - w) / 2, y = top ? s.Y + Bar.Height + 8 + (s.X == 0 && s.Y == 0 ? Banner.Deep : 0) : s.Bottom - Dock2.Strip - h - 40; string key = x + "," + y + "," + Look.Dark + Look.KeyHex + Look.Menus;
         if (win == null || (string)win.Tag != key)
         {
             if (win != null) win.Close(); sign = Look.Glyph("", 17); sign.Foreground = Look.Fg; sign.Width = 24; level = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Look.Fg, HorizontalAlignment = HorizontalAlignment.Left }; number = Look.T("", 12, Look.Dim); number.Width = 30; number.TextAlignment = TextAlignment.Right;

@@ -34,8 +34,8 @@ static class Notices
     }
     public static Func<Task<List<Notice>>> Read = FromWindows; // null: Windows does not let us
     static List<Notice> shown, known; static readonly HashSet<string> open = new HashSet<string>(); static readonly List<Glass> glasses = new List<Glass>(); // known: what Windows had at the last look, so the panel opens with its cards already there
-    public static bool IsOpen { get { return scroll != null && scroll.IsVisible; } }
-    static StackPanel cards; static Border foot; static ScrollViewer scroll; static Back behind; static Point corner;
+    public static bool IsOpen { get { return news != null && news.IsLoaded && !LockScreen.On; } }
+    static StackPanel cards; static Border foot; static ScrollViewer news; static FrameworkElement area; static Back behind; static Point corner; // area: what the glass cards lie in, corner: where that is on the screen
 
     // in the background: Windows takes a tenth of a second to hand them over, and everything on the screen would stand still meanwhile
     static async Task<List<Notice>> FromWindows()
@@ -69,24 +69,29 @@ static class Notices
         if (then.Date == now.Date) return (int)d.TotalHours + "h ago"; return then.Date == now.Date.AddDays(-1) ? "Yesterday" : then.ToString("d MMM");
     }
 
-    // at: the window's corner on the screen, for the glass
+    public static double Across { get { return 2 * Width + 3 * Side; } } // both columns with what is between and beside them
+    // the widgets at the edge of the screen, the notifications in a column of their own beside them. at: the window's corner on the screen, for the glass
     public static FrameworkElement Body(Back back, Point at, double height)
     {
-        behind = back; corner = at; shown = null; open.Clear(); cards = new StackPanel();
-        var all = new StackPanel { Margin = new Thickness(0, 6, 0, 16) }; all.Children.Add(cards); all.Children.Add(Widgets.Build(Bend)); all.Children.Add(foot = new Border()); Foot();
-        scroll = new ScrollViewer { Content = all, Width = Width + 2 * Side, Height = height, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
-        var mine = scroll; mine.ScrollChanged += (s, e) => { if (mine == scroll) Bend(); };
+        behind = back; corner = at; shown = null; open.Clear(); cards = new StackPanel(); var mine = new Grid { Height = height }; area = mine;
+        Func<HorizontalAlignment, UIElement[], ScrollViewer> column = (where, what) => { var all = new StackPanel { Margin = new Thickness(0, 6, 0, 16) }; foreach (var x in what) all.Children.Add(x); var v = new ScrollViewer { Content = all, Width = Width + 2 * Side, HorizontalAlignment = where, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false }; v.ScrollChanged += (s, e) => { if (mine == area) Bend(); }; mine.Children.Add(v); return v; };
+        var tools = Row(); tools.Children.Add(Pill("Notification Settings", () => Go("ms-settings:notifications"))); var o = Pill("Open in Windows", () => { Pop.Close(); N.Keys(0x5B, 0x4E); }); o.Margin = new Thickness(8, 0, 0, 0); tools.Children.Add(o); var left = news = column(HorizontalAlignment.Left, new UIElement[] { cards, tools });
+        column(HorizontalAlignment.Right, new UIElement[] { Widgets.Build(Bend, 0, null, null, e =>
+        {
+            left.Visibility = e == null ? Visibility.Visible : Visibility.Hidden; if (e == null) { Pop.Aside(null, 0, 0, null); return; } // the previews take the place of the notifications for as long as they are there
+            mine.Dispatcher.BeginInvoke((Action)(() => { if (mine != area || !Widgets.Picking) return; N.DwmFlush(); Pop.Aside(e, at.X + mine.ActualWidth - Width - 2 * Side, at.Y + 11, () => Widgets.Pick(false)); }), DispatcherPriority.Background);
+        }, () => new Size(at.X + mine.ActualWidth - Width - 2 * Side - 40, height - 40)), foot = new Border() }); Foot();
         if (known != null) Show(known.Where(n => !Banner.Gone.Contains(n.Id)).ToList());
-        var slide = new TranslateTransform(70, 0); scroll.RenderTransform = slide; Action start = () => slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(70, 0, TimeSpan.FromSeconds(.28)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }); // once the panel has been drawn for the first time, which takes a few frames
+        var slide = new TranslateTransform(70, 0); mine.RenderTransform = slide; Action start = () => slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(70, 0, TimeSpan.FromSeconds(.28)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }); // once the panel has been drawn for the first time, which takes a few frames
         // Windows does not tell apps like this one about new notifications, so look again while the panel is open
-        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += (s, e) => { if (mine == scroll && mine.IsVisible) Load(mine); }; mine.Loaded += (s, e) => { mine.Dispatcher.BeginInvoke(start, DispatcherPriority.Input); Bend(); Load(mine); t.Start(); }; mine.Unloaded += (s, e) => t.Stop();
-        return scroll;
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += (s, e) => { if (mine == area && mine.IsVisible) Load(mine); }; mine.Loaded += (s, e) => { mine.Dispatcher.BeginInvoke(start, DispatcherPriority.Input); Bend(); Load(mine); t.Start(); }; mine.Unloaded += (s, e) => t.Stop();
+        return mine;
     }
-    static async void Load(ScrollViewer mine)
+    static async void Load(FrameworkElement mine)
     {
         try
         {
-            var l = await Read(); if (mine != scroll) return;
+            var l = await Read(); if (mine != area) return;
             if (l == null) { if (cards.Children.Count == 0) { cards.Children.Add(Card(Text("Notifications are switched off for apps", "Click to open Windows Settings and let desktop apps see them.", ""), () => Go("ms-settings:privacy-notifications"), "Open notification settings", null)); } return; }
             foreach (var n in l) seen.Add(n.Id); Bar.Dot = false;
             if (shown == null || !l.Select(n => n.Id).SequenceEqual(shown.Select(n => n.Id))) Show(l);
@@ -96,11 +101,13 @@ static class Notices
     static void Go(string uri) { Pop.Close(); Shell.Run(uri); }
 
     // ---- glass cards. The glass bends what lies behind each card, so it is drawn again when the cards move
-    static void Bend() { glasses.RemoveAll(g => !g.IsDescendantOf(scroll)); foreach (var g in glasses) { Point p = g.TranslatePoint(new Point(), scroll); if (p.Y < scroll.ActualHeight && p.Y + g.ActualHeight > 0) g.Redraw(); } }
+    public static void Host(FrameworkElement v, Back b, Point at) { area = v; behind = b; corner = at; } // for cards somewhere else, on the lock screen
+    public static Glass[] In(FrameworkElement v) { return glasses.Where(g => g.IsDescendantOf(v)).ToArray(); }
+    public static void Bend() { glasses.RemoveAll(g => !g.IsDescendantOf(area)); foreach (var g in glasses) { Point p = g.TranslatePoint(new Point(), area); if (p.Y < area.ActualHeight && p.Y + g.ActualHeight > 0) g.Redraw(); } }
     public static Grid Pane(FrameworkElement inner, double radius)
     {
-        Glass glass = null; Sized(inner); var p = Pop.Panel(inner, radius, behind, s => { Point q = glass != null && glass.IsDescendantOf(scroll) ? glass.TranslatePoint(new Point(), scroll) : new Point(); return new Point(corner.X + q.X, corner.Y + q.Y); });
-        glass = p.Children.OfType<Glass>().First(); glasses.Add(glass); p.Margin = new Thickness(Side, 5, Side, 5); return p;
+        Glass glass = null; Sized(inner); var p = Pop.Panel(inner, radius, behind, s => { Point q = glass != null && glass.IsDescendantOf(area) ? glass.TranslatePoint(new Point(), area) : new Point(); return new Point(corner.X + q.X, corner.Y + q.Y); });
+        glass = p.Children.OfType<Glass>().First(); glass.Calm = LockScreen.On || NowPlaying.IsOpen; glasses.Add(glass); p.Margin = new Thickness(Side, 5, Side, 5); return p;
     }
     static Grid Card(FrameworkElement inner, Action act, string name, Action close)
     {
@@ -131,7 +138,7 @@ static class Notices
         shown = l; cards.Children.Clear();
         var head = new DockPanel { Margin = new Thickness(Side + 6, 2, Side, 2) };
         if (l.Count > 0) { var c = Pill("Clear all", () => Remove(shown)); DockPanel.SetDock(c, Dock.Right); head.Children.Add(c); }
-        head.Children.Add(Shade(Look.T(l.Count == 0 ? "No New Notifications" : "Notification Center", 14, Brushes.White, true))); cards.Children.Add(Sized(head));
+        head.Children.Add(Shade(Look.T(l.Count == 0 ? "No New Notifications" : "Notifications", 14, Brushes.White, true))); cards.Children.Add(Sized(head));
         foreach (var g in l.GroupBy(n => n.Aumid + "|" + n.App))
         {
             var mine = g.ToList(); string key = g.Key; bool wide = open.Contains(key) || mine.Count == 1;
@@ -153,7 +160,7 @@ static class Notices
                 cards.Children.Add(card);
             }
         }
-        scroll.Dispatcher.BeginInvoke((Action)Bend, DispatcherPriority.Loaded);
+        cards.Dispatcher.BeginInvoke((Action)Bend, DispatcherPriority.Loaded);
     }
     // shortcut: brings the app forward, not the exact message: Windows only lets the app itself answer a click
     public static void Follow(Notice n, bool start)
@@ -169,11 +176,10 @@ static class Notices
         var b = Look.B(new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(11, 4, 11, 5), Background = Look.C(Look.Dark ? "#D83A3A42" : "#E8F4F4F8"), BorderBrush = Look.Rim(.6), BorderThickness = new Thickness(1), Child = Look.T(text, 12, Look.Fg) }, act, text); b.Template = Lights.Bare; b.Cursor = System.Windows.Input.Cursors.Hand; return b;
     }
     public static void Modify(bool on) { Widgets.Modify(on); Foot(); }
+    static StackPanel Row() { return Sized(new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) }); }
     static void Foot()
     {
-        var s = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) }; Sized(s);
-        var a = Pill("Notification Settings", () => Go("ms-settings:notifications")); a.Margin = new Thickness(0, 0, 8, 0); s.Children.Add(a); var o = Pill("Open in Windows", () => { Pop.Close(); N.Keys(0x5B, 0x4E); }); o.Margin = new Thickness(0, 0, 8, 0); s.Children.Add(o);
-        bool on = Widgets.Modifying; s.Children.Add(Pill(on ? "Done" : "Modify", () => Modify(!on))); foot.Child = s;
+        var s = Row(); bool on = Widgets.Modifying; s.Children.Add(Pill(on ? "Done" : "Modify", () => Modify(!on))); foot.Child = s;
     }
 
     // ---- the month

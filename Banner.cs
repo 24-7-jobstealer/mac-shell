@@ -31,14 +31,14 @@ static class Banner
     {
         On = Opt.Get("mac popups", true); if (!On) foreach (var c in cards.ToList()) Close(c);
         Notices.Watch();
-        if (On && !listening) { listening = true; SetWinEventHook(0x8018, 0x8018, IntPtr.Zero, onEvent, 0, 0, 2); }
+        if ((On || LockScreen.On) && !listening) { listening = true; SetWinEventHook(0x8018, 0x8018, IntPtr.Zero, onEvent, 0, 0, 2); }
     }
 
     static void Event(IntPtr hook, int ev, IntPtr h, int obj, int child, int thread, int time)
     {
-        if (!On || obj != 0 || child != 0 || N.Class(h) != "Windows.UI.Core.CoreWindow") return; int pid = N.Pid(h);
+        if (!On && !LockScreen.On || obj != 0 || child != 0 || N.Class(h) != "Windows.UI.Core.CoreWindow") return; int pid = N.Pid(h);
         if (pid != host) { if (!N.ExePath(pid).EndsWith("\\ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase)) return; if (moves != IntPtr.Zero) UnhookWinEvent(moves); host = pid; moves = SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, onEvent, pid, 0, 2); } // it is uncovered while it has no height yet, and grows then, and again when a second one joins
-        if (!Popup(h)) return; Put(h); Watch(h);
+        if (!Popup(h)) return; Put(h); if (On) Watch(h);
     }
     // the pop-up sits in the bottom right corner of the main screen; the same program's other panels are as tall as the screen
     static bool Popup(IntPtr h)
@@ -50,7 +50,7 @@ static class Banner
     // out of sight, or below the menu bar when it has to stay Windows' own
     static void Put(IntPtr h)
     {
-        RECT r; if (!N.GetWindowRect(h, out r)) return; int x = plain ? System.Windows.Forms.Screen.PrimaryScreen.Bounds.Right - (r.R - r.L) : r.L, y = plain ? (int)(Bar.Height * Shell.Scale) : -4000;
+        RECT r; if (!N.GetWindowRect(h, out r)) return; bool plain = Banner.plain && !LockScreen.On; int x = plain ? System.Windows.Forms.Screen.PrimaryScreen.Bounds.Right - (r.R - r.L) : r.L, y = plain ? (int)(Bar.Height * Shell.Scale) : -4000;
         if (r.T != y || r.L != x) N.SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x15);
     }
 
@@ -122,7 +122,7 @@ static class Banner
     }
     static void Show(Toast t, bool sample = false, bool quiet = false)
     {
-        var c = new Card { T = t, Sample = sample }; cards.Add(c); if (!sample) Notices.News(); if (Notices.IsOpen && !sample) return; // the open panel shows it already
+        var c = new Card { T = t, Sample = sample }; cards.Add(c); if (!sample) Notices.News(); if ((Notices.IsOpen || LockScreen.On) && !sample) return; // the open panel shows it already, and nobody reads along on the lock screen
         var row = new DockPanel(); c.Icon = new Border { Width = 36, Height = 36, Margin = new Thickness(0, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center, Child = Look.Tile("", t.App) }; row.Children.Add(c.Icon);
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; text.Children.Add(Opt.Get("note text", true) ? Notices.Text(t.Title == "" ? t.App : t.Title, t.Body, "now") : Notices.Text(t.App, "New notification", "now")); row.Children.Add(text);
         if (t.Verbs.Count > 0)

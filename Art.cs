@@ -104,7 +104,7 @@ static class Art
         // light and dark parts of the logo, stretched so its details stay visible in one colour
         bool bare = mask.All(m => m == 0); if (bare) for (int i = 0; i < n; i++) lum[i] = (float)grey(ground[i], 1, 0);
         var seen = Enumerable.Range(0, n).Where(i => bare || mask[i] > .9).Select(i => lum[i]).OrderBy(v => v).ToList(); double lo = seen.Count == 0 ? 0 : seen[seen.Count / 25], hi = seen.Count == 0 ? 1 : seen[seen.Count * 24 / 25]; bool flat = hi - lo < .12;
-        double milk = (Opt.Num("glass", 0, 0, 1) - .5) * .6; float[] soft = Blur(mask, 2), shade = Blur(mask, 5); var px = new int[n]; double R = N * .23; bool glass = style == "glass", light = style == "clear light",  dark = style == "clear dark";
+        double slider = Opt.Num("glass", 0, 0, 1), milk = (slider - .5) * .6; float[] soft = Blur(mask, 2), shade = Blur(mask, 5); var px = new int[n]; double R = N * .23; bool glass = style == "glass", light = style == "clear light",  dark = style == "clear dark";
         System.Threading.Tasks.Parallel.For(0, N, y =>
         {
             for (int x = 0; x < N; x++)
@@ -112,9 +112,9 @@ static class Art
                 int i = y * N + x; double ax = x + .5 - N / 2.0, ay = y + .5 - N / 2.0, qx = Math.Abs(ax) - (N / 2.0 - R), qy = Math.Abs(ay) - (N / 2.0 - R), mx = Math.Max(qx, 0), my = Math.Max(qy, 0), len = Math.Sqrt(mx * mx + my * my), depth = R - len - Math.Min(Math.Max(qx, qy), 0), cover = C1(depth + .5);
                 if (cover <= 0) continue; double v = (double)y / N, L = flat ? 1 : C1((lum[i] - lo) / (hi - lo));
                 double r, g, b, a, fr, fg, fb, fa; // the tile, then the logo on it
-                if (glass) { int c = ground[i]; r = (c >> 16 & 255) / 255.0; g = (c >> 8 & 255) / 255.0; b = (c & 255) / 255.0; a = C1(.5 + .14 * (.3 * r + .59 * g + .11 * b) - .1 * v + milk); } // white ones a little denser, or they turn grey on a dark screen. thinner towards the bottom
-                else if (light) { r = g = b = 1; a = C1(.26 - .08 * v + milk); } else if (dark) { r = .07; g = .07; b = .13; a = C1(.34 + .08 * v + milk); }
-                else { double k = .62 - .22 * v; r = tint.R / 255.0 * k; g = tint.G / 255.0 * k; b = tint.B / 255.0 * k; a = C1(.74 + milk); }
+                if (glass) { int c = ground[i]; r = (c >> 16 & 255) / 255.0; g = (c >> 8 & 255) / 255.0; b = (c & 255) / 255.0; a = C1(.5 + .14 * (.3 * r + .59 * g + .11 * b) - .1 * v + (bare ? milk : 0)); if (!bare) a = Look.Frost(a, slider); } // white ones a little denser, or they turn grey on a dark screen. thinner towards the bottom. Bare ones are all tile, so those never go away
+                else if (light) { r = g = b = 1; a = Look.Frost(.26 - .08 * v, slider); } else if (dark) { r = .07; g = .07; b = .13; a = Look.Frost(.34 + .08 * v, slider); }
+                else { double k = .62 - .22 * v; r = tint.R / 255.0 * k; g = tint.G / 255.0 * k; b = tint.B / 255.0 * k; a = Look.Frost(.74, slider); }
                 if (bare && !glass) { double k = .35 + .65 * L; if (style == "tinted") { r += (1 - r) * L * .85; g += (1 - g) * L * .85; b += (1 - b) * L * .85; } else { r = g = b = light ? 1 : .86; a = Math.Max(a, k * .8); } }
                 double m = mask[i], one = m > .02 ? 1 / m : 0;
                 if (glass) { fr = C1((logo[i] >> 16 & 255) / 255.0 * one); fg = C1((logo[i] >> 8 & 255) / 255.0 * one); fb = C1((logo[i] & 255) / 255.0 * one); fr += (1 - fr) * .1 * (1 - v); fg += (1 - fg) * .1 * (1 - v); fb += (1 - fb) * .1 * (1 - v); fa = .92 - .1 * v; }

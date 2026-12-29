@@ -23,11 +23,11 @@ using Point = System.Windows.Point;
 // Hold Alt and press Tab or the arrows to move, let go to switch. A click switches too, Esc stays where you were.
 static class Stage
 {
-    public class Card { public Win W; public Border Face; public ScaleTransform Size; }
+    public class Card { public Win W; public Border Face; public ScaleTransform Size; public FrameworkElement Box, Cell; public bool Fresh; } // Box: the tilted picture, Cell: all of the card, Fresh: photographed just now
     public static bool On, WinKey; // WinKey: a tap of the Windows key opens search
     public static readonly Dictionary<IntPtr, BitmapSource> Pics = new Dictionary<IntPtr, BitmapSource>(); // a minimized window cannot be photographed, so it keeps its last picture
     static List<Card> cards = new List<Card>(); static int sel; static Window win; static IntPtr from;
-    static Border big; static ContentControl bigIcon; static TextBlock bigText; static System.Windows.Size room;
+    static Border big; static ContentControl bigIcon; static TextBlock bigText; static System.Windows.Size room; static FrameworkElement side, name;
 
     // the windows in the order they were last used. Windows' own stacking does not tell: games like osu! minimize themselves when left, which puts them at the very bottom
     static readonly List<IntPtr> recent = new List<IntPtr>();
@@ -53,11 +53,18 @@ static class Stage
         if (h != heard) { heard = h; mine = N.RegisterHotKey(h, 3, 1, Signal) && N.RegisterHotKey(h, 4, 5, Signal); tapMine = N.RegisterHotKey(h, 5, 8, Signal); }
         On = Opt.Get("stage manager", true) && mine; WinKey = Opt.Get("windows key search", true) && tapMine;
         Volume.Listen(); Quick.Listen(); if (!On && !WinKey && !Volume.On && !Quick.On || keys != null) return;
-        ui = Dispatcher.CurrentDispatcher;
+        Hear();
+    }
+    public static void Hear()
+    {
+        if (keys != null) return; ui = Dispatcher.CurrentDispatcher;
         keys = new Thread(() => { if (SetWindowsHookEx(13, onKey, GetModuleHandle(null), 0) == IntPtr.Zero) { On = WinKey = false; Shell.Log(new System.ComponentModel.Win32Exception()); return; } System.Windows.Forms.Application.Run(); }) { IsBackground = true, Priority = ThreadPriority.Highest };
         keys.Start();
     }
 
+    static readonly bool[] shut = new bool[256]; static int kept; // held back on the lock screen
+    static readonly bool[] down = new bool[256]; static int mineDown; // pressed for a panel, so the app must not hear of the release either
+    public static bool Hears { get { return keys != null && keys.IsAlive; } }
     static bool Down(int vk) { return GetAsyncKeyState(vk) < 0; }
     static void Later(Action a) { ui.BeginInvoke(a); }
 
@@ -73,6 +80,22 @@ static class Stage
 
     static IntPtr OnKey(int code, IntPtr w, IntPtr l)
     {
+        if (code == 0 && WinL.On && !LockScreen.On && (Marshal.ReadInt32(l) & 255) == 0x4C && (Marshal.ReadInt32(l, 8) & 0x80) == 0 && (Down(0x5B) || Down(0x5C)) && !Down(0x10) && !Down(0x11) && !Down(0x12))
+        {
+            tap = false; if (!shut[0x4C]) { shut[0x4C] = true; kept++; } N.Keys(0x97); Later(LockScreen.Open); return (IntPtr)1; // a key that does nothing: else the Windows key, let go alone, opens the Start menu
+        }
+        if (code == 0 && (LockScreen.On || kept > 0))
+        {
+            int k = Marshal.ReadInt32(l) & 255; if ((Marshal.ReadInt32(l, 8) & 0x80) != 0) { if (shut[k]) { shut[k] = false; kept--; return (IntPtr)1; } }
+            else if (LockScreen.On && LockScreen.Blocks(k, Down(0x11), Down(0x12))) { if (!shut[k]) { shut[k] = true; kept++; } return (IntPtr)1; }
+            if (LockScreen.On && (k < 0xAD || k > 0xAF)) return CallNextHookEx(IntPtr.Zero, code, w, l);
+        }
+        if (code == 0 && (Pop.Quiet || mineDown != 0)) // a panel over a fullscreen app gets the keys, the app does not
+        {
+            int k = Marshal.ReadInt32(l), scan = Marshal.ReadInt32(l, 4); bool shift = Down(0x10), ctrl = Down(0x11), alt = Down(0x12);
+            if ((Marshal.ReadInt32(l, 8) & 0x80) != 0) { if (k < 256 && down[k]) { down[k] = false; mineDown--; return (IntPtr)1; } }
+            else if (Pop.Quiet && k < 256 && Pop.Takes(k, ctrl, alt, Down(0x5B) || Down(0x5C))) { if (!down[k]) { down[k] = true; mineDown++; } tap = false; Later(() => Pop.Typed(k, scan, shift, ctrl, alt)); return (IntPtr)1; }
+        }
         if (code == 0 && (Quick.On || Quick.Open))
         {
             int k = Marshal.ReadInt32(l); bool up = (Marshal.ReadInt32(l, 8) & 0x80) != 0;
@@ -126,51 +149,133 @@ static class Stage
         sel = Next(list[0].H == from ? 0 : back ? 0 : -1, (back ? -1 : 1) + pending, list.Count); pending = 0;
         if (early) { early = open = false; Shell.Raise(list[sel].H); return; } // a quick tap goes straight to the last window
         double z = Shell.Scale; var s = new Rect(here.Bounds.X / z, here.Bounds.Y / z, here.Bounds.Width / z, here.Bounds.Height / z);
-        rest = p; moved = false;
+        rest = p; moved = false; View(list, s);
+    }
+    static void View(List<Win> list, Rect s)
+    {
         // waits off screen for a moment, so a quick tap does not flash
-        var v = win = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Background = Brushes.Black, ShowInTaskbar = false, Topmost = true, Title = "Window switcher", Left = -32000, Top = s.Y, Width = s.Width, Height = s.Height, Content = Body(list, s.Width, s.Height) };
+        var v = win = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Background = Brushes.Black, ShowInTaskbar = false, Topmost = true, Title = "Window switcher", Left = -32000, Top = s.Y, Width = s.Width, Height = s.Height, Content = Body(list, s.Width, s.Height) }; bool move = Opt.Get("stage animation", true);
         v.Deactivated += (o, e) => { if (win == v) { win = null; open = false; v.Close(); } }; v.Closing += (o, e) => { if (win == v) win = null; };
         v.PreviewKeyDown += (o, e) => e.Handled = true; v.PreviewKeyUp += (o, e) => e.Handled = true; // Alt alone would open a window menu
-        v.Show(); N.SetForegroundWindow(new WindowInteropHelper(v).Handle);
+        v.Show(); if (move) Clear(v); N.SetForegroundWindow(new WindowInteropHelper(v).Handle); // after Show, which writes the styles itself
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
-        t.Tick += (o, e) => { t.Stop(); if (win != v) return; v.Left = s.X; ((UIElement)v.Content).BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.2, 1, TimeSpan.FromSeconds(.14))); }; t.Start();
+        var born = DateTime.UtcNow; Card now = cards.FirstOrDefault(c => c.W.H == from);
+        t.Tick += (o, e) => { if (win == v && move && now != null && !now.Fresh && DateTime.UtcNow < born.AddSeconds(.23)) { t.Interval = TimeSpan.FromMilliseconds(15); return; } t.Stop(); if (win != v) return; v.Left = s.X; if (move) Enter(v, now); else ((UIElement)v.Content).BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.2, 1, TimeSpan.FromSeconds(.14))); }; t.Start();
         foreach (Card c in cards)
         {
             Card k = c; Shoot(k, () => win == v, () => { if (cards.IndexOf(k) == sel) Center(); });
         }
     }
 
-    static void Move(int step) { if (win == null) { pending += step; return; } sel = Next(sel, step, cards.Count); N.GetCursorPos(out rest); moved = false; Paint(); }
+    static void Move(int step) { if (win == null) { pending += step; return; } Land(); sel = Next(sel, step, cards.Count); N.GetCursorPos(out rest); moved = false; Paint(); }
     // pointing at a card selects it, but only once the mouse really moves: one that lies still, or is bumped, must not take the choice away from the keys
     static POINT rest; static bool moved;
     static void Aim(Card c)
     {
         POINT p; N.GetCursorPos(out p); if (!moved && Math.Abs(p.X - rest.X) + Math.Abs(p.Y - rest.Y) < 8) return;
-        moved = true; int i = cards.IndexOf(c); if (i >= 0 && i != sel) { sel = i; Paint(); }
+        moved = true; int i = cards.IndexOf(c); if (i >= 0 && i != sel) { Land(); sel = i; Paint(); }
     }
-    static void Pick(int i) { if (win == null || i < 0) return; IntPtr h = cards[i].W.H; var v = win; win = null; open = false; Shell.Raise(h); v.Close(); } // raise first: only the program in front may choose what comes next
-    static void Cancel() { var v = win; if (v == null) return; win = null; N.SetForegroundWindow(from); v.Close(); }
+    static void Pick(int i) { if (win == null || i < 0) return; if (i != sel) { Land(); sel = i; Paint(); } IntPtr h = cards[i].W.H; var v = win; win = null; open = false; Shell.Raise(h); Leave(v, cards[i], true); } // raise first: only the program in front may choose what comes next
+    static void Cancel() { var v = win; if (v == null) return; win = null; N.SetForegroundWindow(from); Card c = cards.FirstOrDefault(x => x.W.H == from); Leave(v, c, c != null && cards.IndexOf(c) == sel); }
+    public static bool Showing { get { return win != null; } }
+
+    // ---- coming and going: the window you are in shrinks into its card while the next one grows out of its own, and the chosen one grows back to where it stands on the screen
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, int key, byte alpha, int flags);
+    public static void Clear(Window v)
+    {
+        IntPtr h = new WindowInteropHelper(v).Handle; SetWindowSubclass(h, keep, (IntPtr)1, IntPtr.Zero); Alpha(v, 0);
+    }
+    // the layered style lets the whole window fade, but WPF takes it away while it is being set, so this answers before WPF does
+    delegate IntPtr Sub(IntPtr h, int m, IntPtr w, IntPtr l, IntPtr id, IntPtr data); static readonly Sub keep = Keep;
+    [DllImport("comctl32.dll", EntryPoint = "#410")] static extern bool SetWindowSubclass(IntPtr h, Sub f, IntPtr id, IntPtr data);
+    [DllImport("comctl32.dll", EntryPoint = "#412")] static extern bool RemoveWindowSubclass(IntPtr h, Sub f, IntPtr id);
+    [DllImport("comctl32.dll", EntryPoint = "#413")] static extern IntPtr DefSubclassProc(IntPtr h, int m, IntPtr w, IntPtr l);
+    static IntPtr Keep(IntPtr h, int m, IntPtr w, IntPtr l, IntPtr id, IntPtr data) { if (m == 0x7C && w.ToInt64() == -20) return IntPtr.Zero; if (m == 0x82) RemoveWindowSubclass(h, keep, id); return DefSubclassProc(h, m, w, l); }
+    // through: clicks go to what is behind. The styles are looked after every time, because WPF writes its own idea of them now and then
+    public static void Alpha(Window v, double a, bool through = false) { IntPtr h = new WindowInteropHelper(v).Handle; int had = N.GetWindowLong(h, -20), want = had | 0x80000 | (through ? 0x20 : 0); if (had != want) N.SetWindowLong(h, -20, want); SetLayeredWindowAttributes(h, 0, (byte)Math.Round(255 * Part(a, 0, 1)), 2); }
+    public static double Part(double t, double from, double to) { return Math.Max(0, Math.Min(1, (t - from) / (to - from))); }
+    public static double Soft(double t) { return t < .5 ? 4 * t * t * t : 1 - Math.Pow(2 - 2 * t, 3) / 2; }
+    const double Quad = .92995; // how much of its box a flat card fills: 1.6 of 2 * 3 * tan(16 degrees)
+
+    // a place on the way: the box of the card, and how far it leans, 0 flat and 1 like the cards at the side
+    struct Pose { public Rect Box; public double Lean; }
+    static Pose Flat(Rect r) { double w = r.Width / Quad, h = r.Height / Quad; return new Pose { Box = new Rect(r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, w, h) }; }
+    static Pose Card3(Card c, Visual root) { return new Pose { Box = c.Box.TransformToAncestor(root).TransformBounds(new Rect(c.Box.RenderSize)), Lean = 1 }; }
+    public static Rect Place(FrameworkElement e, Visual root) { return e.TransformToAncestor(root).TransformBounds(new Rect(e.RenderSize)); }
+    // the picture of a window in flight
+    class Flyer
+    {
+        public readonly FrameworkElement V; public Pose Now; readonly AxisAngleRotation3D turn; readonly MeshGeometry3D quad; readonly double u, w;
+        public Flyer(BitmapSource pic)
+        {
+            var face = new Border { Width = pic.PixelWidth, Height = pic.PixelHeight, CornerRadius = new CornerRadius(14), Background = new ImageBrush(pic) }; V = Tilt(face, out turn, out quad); V.HorizontalAlignment = HorizontalAlignment.Left; V.VerticalAlignment = VerticalAlignment.Top;
+            double wide = pic.PixelWidth / (double)pic.PixelHeight; u = Math.Min(1, 1.6 / wide); w = Math.Min(1, wide / 1.6); // the part of it a card shows
+        }
+        public void Set(Pose a, Pose b, double t)
+        {
+            Func<double, double, double> mix = (x, y) => x + (y - x) * t; var r = new Rect(mix(a.Box.X, b.Box.X), mix(a.Box.Y, b.Box.Y), Math.Max(1, mix(a.Box.Width, b.Box.Width)), Math.Max(1, mix(a.Box.Height, b.Box.Height))); double k = mix(a.Lean, b.Lean); Now = new Pose { Box = r, Lean = k };
+            // the camera sees the same width whatever the shape of the box, so the box keeps the shape of a card and is stretched
+            V.Width = r.Width; V.Height = r.Width / 1.6; V.RenderTransform = new MatrixTransform(1, 0, 0, r.Height / V.Height, r.X, r.Y); turn.Angle = 24 * k; double right = 1 + (u - 1) * k, low = 1 + (w - 1) * k; quad.TextureCoordinates = new PointCollection { new Point(0, 0), new Point(0, low), new Point(right, low), new Point(right, 0) };
+        }
+    }
+    static Flyer lead; static Action land; // lead: the one on its way to the middle. land: ends the opening at once
+    static void Land() { if (land != null) land(); }
+    // calls frame with 0 to 1. A frame that takes long does not make it skip ahead
+    public static Action Fly(double seconds, Action<double> frame, Action done)
+    {
+        double at = 0; TimeSpan last = TimeSpan.Zero; bool over = false; EventHandler h = null; Action end = () => { if (over) return; over = true; CompositionTarget.Rendering -= h; done(); };
+        h = (s, e) => { var now = ((RenderingEventArgs)e).RenderingTime; if (now == last) return; if (last != TimeSpan.Zero) at += Math.Min(.034, (now - last).TotalSeconds) / seconds; last = now; if (at >= 1) { frame(1); end(); } else frame(at); }; frame(0); CompositionTarget.Rendering += h; return end;
+    }
+    static Rect? Stands(IntPtr h, Window v) { if (N.IsIconic(h)) return null; var b = N.Bounds(h); double z = Shell.Scale; return b.R - b.L < 40 || b.L < -30000 ? (Rect?)null : new Rect(b.L / z - v.Left, b.T / z - v.Top, (b.R - b.L) / z, (b.B - b.T) / z); }
+
+    static void Enter(Window v, Card now)
+    {
+        var root = (Grid)v.Content; root.UpdateLayout(); Card next = cards[sel]; BitmapSource p1 = null, p2; if (now != null) Pics.TryGetValue(now.W.H, out p1); Pics.TryGetValue(next.W.H, out p2);
+        FrameworkElement strip = side, title = name; Border middle = big; Flyer a = null, b = null; Pose a0 = new Pose(), a1 = a0, b0 = a0, b1 = Flat(Place(middle, root)); var stand = now == null ? null : Stands(now.W.H, v);
+        if (p2 != null && next != now) { b = new Flyer(p2); b0 = Card3(next, root); root.Children.Add(b.V); }
+        if (p1 != null && stand != null) { a = new Flyer(p1); a0 = Flat(stand.Value); a1 = next == now ? b1 : Card3(now, root); root.Children.Add(a.V); if (next != now) now.Cell.Opacity = 0; }
+        if (a != null || b != null) middle.Opacity = 0; lead = next == now ? a : b;
+        Action stop = null; stop = Fly(.38, t =>
+        {
+            double k = Soft(Part(t, .08, 1)); Alpha(v, t / .16); // first over the window, then away with it: moving while it is half seen would show everything twice
+            strip.Opacity = Part(t, .15, .7); title.Opacity = Part(t, .5, 1); if (lead == null) middle.Opacity = Part(t, .3, .9);
+            if (b != null) { b.Set(b0, b1, k); b.V.Opacity = Part(t, .1, .35); }
+            if (a != null) { a.Set(a0, a1, k); if (a != lead) { now.Cell.Opacity = Part(t, .8, 1); } }
+        }, () => { land = null; lead = null; Alpha(v, 1); strip.Opacity = title.Opacity = middle.Opacity = 1; if (now != null) now.Cell.Opacity = 1; if (a != null) root.Children.Remove(a.V); if (b != null) root.Children.Remove(b.V); }); land = stop;
+    }
+    // c: the window that has just been brought to the front, so the keyboard is its own already. v only lies over it and lets clicks through
+    static void Leave(Window v, Card c, bool middle)
+    {
+        BitmapSource pic = null; if (c != null) Pics.TryGetValue(c.W.H, out pic); if (v.Left < -30000 || !Opt.Get("stage animation", true)) { land = null; lead = null; v.Close(); return; }
+        var root = (Grid)v.Content; Pose? from = middle && lead != null ? lead.Now : (Pose?)null; Land(); root.UpdateLayout();
+        FrameworkElement strip = side, title = name; Border there = big; Flyer f = null; Pose a = new Pose(), b = a; if (pic != null) { a = from ?? (middle ? Flat(Place(there, root)) : Card3(c, root)); f = new Flyer(pic); f.Set(a, a, 0); root.Children.Add(f.V); if (middle) there.Opacity = 0; else c.Cell.Opacity = 0; }
+        bool known = false; Action stop = null; stop = Fly(.28, t =>
+        {
+            strip.Opacity = title.Opacity = 1 - Part(t, 0, .4); if (!middle || f == null) there.Opacity = 1 - Part(t, 0, .4); Alpha(v, 1 - Part(t, .58, 1), true); if (f == null) return;
+            var r = Stands(c.W.H, v); if (r != null) { b = Flat(r.Value); known = true; } if (known) f.Set(a, b, 1 - Math.Pow(1 - t, 4)); if (stop != null && ExclusiveGame()) stop(); // it takes the whole screen for itself
+        }, () => v.Close());
+    }
 
     public static FrameworkElement Body(List<Win> list, double w, double h)
     {
         double high = Math.Max(90, Math.Min(150, (h - 60) / list.Count - 24)), wide = high * 1.6; int rows = Math.Max(1, (int)((h - 40) / (high + 24)));
         double strip = Math.Ceiling(list.Count / (double)rows) * (wide + 24) + 30; room = new System.Windows.Size(w - strip - 120, h - 190);
-        var side = new WrapPanel { Orientation = Orientation.Vertical, MaxHeight = h - 40, Width = strip, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(24, 0, 0, 0) };
+        var column = new WrapPanel { Orientation = Orientation.Vertical, MaxHeight = h - 40, Width = strip, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(24, 0, 0, 0) };
         cards = list.Select(x => new Card { W = x, Size = new ScaleTransform(1, 1) }).ToList();
         for (int i = 0; i < cards.Count; i++)
         {
             Card c = cards[i]; c.Face = new Border { Width = 320, Height = 200, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(5) }; Dress(c);
-            var g = new Grid { Width = wide, Height = high, Background = Brushes.Transparent }; g.Children.Add(Tilt(c.Face));
+            var g = new Grid { Width = wide, Height = high, Background = Brushes.Transparent }; g.Children.Add(Tilt(c.Face)); c.Box = g;
             var icon = Look.Tile(c.W.App.Launch, c.W.App.Name); icon.Width = icon.Height = high * .27; icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Bottom; g.Children.Add(icon);
             var b = Look.B(g, () => Pick(cards.IndexOf(c)), c.W.App.Name + ", " + c.W.Title); b.Template = Lights.Bare; b.Focusable = false; b.Cursor = Cursors.Hand;
-            var cell = new Grid { Margin = new Thickness(0, 12, 24, 12), RenderTransform = c.Size, RenderTransformOrigin = new Point(.5, .5) }; cell.Children.Add(b); side.Children.Add(cell); cell.MouseMove += (s, e) => Aim(c);
-            var cross = Cross(() => Quit(c, () => Drop(c, side, cell), () => Pick(cards.IndexOf(c))), c.W.Title); cross.Margin = new Thickness(0, high * .08 - 10, wide * .117 - 10, 0); cell.Children.Add(cross); // on the tilted picture's far corner
+            var cell = new Grid { Margin = new Thickness(0, 12, 24, 12), RenderTransform = c.Size, RenderTransformOrigin = new Point(.5, .5) }; cell.Children.Add(b); column.Children.Add(cell); c.Cell = cell; cell.MouseMove += (s, e) => Aim(c);
+            var cross = Cross(() => Quit(c, () => Drop(c, column, cell), () => Pick(cards.IndexOf(c))), c.W.Title); cross.Margin = new Thickness(0, high * .08 - 10, wide * .117 - 10, 0); cell.Children.Add(cross); // on the tilted picture's far corner
         }
         big = new Border { CornerRadius = new CornerRadius(14), HorizontalAlignment = HorizontalAlignment.Center, Effect = Look.Shadow(40, .6) }; bigIcon = new ContentControl { Width = 30, Height = 30, Margin = new Thickness(0, 0, 10, 0) }; bigText = Look.T("", 17, Brushes.White, true); bigText.MaxWidth = room.Width - 60;
-        var name = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 22, 0, 0) }; name.Children.Add(bigIcon); name.Children.Add(bigText);
-        var middle = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(strip + 24, 0, 0, 0) }; middle.Children.Add(big); middle.Children.Add(name);
+        var label = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 22, 0, 0) }; label.Children.Add(bigIcon); label.Children.Add(bigText); name = label; side = column;
+        var middle = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(strip + 24, 0, 0, 0) }; middle.Children.Add(big); middle.Children.Add(label);
         var root = new Grid { UseLayoutRounding = true, Width = w, Height = h, Background = new ImageBrush(Look.Sharp) { Stretch = Stretch.UniformToFill } };
-        root.Children.Add(new Border { Background = Look.C("#66000000") }); root.Children.Add(middle); root.Children.Add(side); Paint(); return root;
+        root.Children.Add(new Border { Background = Look.C("#66000000") }); root.Children.Add(middle); root.Children.Add(column); Paint(); return root;
     }
 
     // the red cross that closes a window
@@ -194,17 +299,18 @@ static class Stage
     {
         int i = cards.IndexOf(c); if (win == null || i < 0) return;
         if (cards.Count == 1) { open = false; Cancel(); return; }
-        cards.RemoveAt(i); side.Children.Remove(cell); if (i < sel || sel == cards.Count) sel--; Paint();
+        Land(); cards.RemoveAt(i); side.Children.Remove(cell); if (i < sel || sel == cards.Count) sel--; Paint();
     }
 
     // leans the picture back, its left edge nearer
-    static FrameworkElement Tilt(Border face)
+    static FrameworkElement Tilt(Border face) { AxisAngleRotation3D turn; MeshGeometry3D quad; return Tilt(face, out turn, out quad); }
+    static FrameworkElement Tilt(Border face, out AxisAngleRotation3D turn, out MeshGeometry3D quad)
     {
-        var quad = new MeshGeometry3D { Positions = new Point3DCollection { new Point3D(-.8, .5, 0), new Point3D(-.8, -.5, 0), new Point3D(.8, -.5, 0), new Point3D(.8, .5, 0) }, TextureCoordinates = new PointCollection { new Point(0, 0), new Point(0, 1), new Point(1, 1), new Point(1, 0) }, TriangleIndices = new Int32Collection { 0, 1, 2, 0, 2, 3 } };
+        turn = new AxisAngleRotation3D(new Vector3D(0, 1, 0), 24); quad = new MeshGeometry3D { Positions = new Point3DCollection { new Point3D(-.8, .5, 0), new Point3D(-.8, -.5, 0), new Point3D(.8, -.5, 0), new Point3D(.8, .5, 0) }, TextureCoordinates = new PointCollection { new Point(0, 0), new Point(0, 1), new Point(1, 1), new Point(1, 0) }, TriangleIndices = new Int32Collection { 0, 1, 2, 0, 2, 3 } };
         var paint = new DiffuseMaterial(Brushes.White); Viewport2DVisual3D.SetIsVisualHostMaterial(paint, true);
         var v = new Viewport3D { Camera = new PerspectiveCamera(new Point3D(0, 0, 3), new Vector3D(0, 0, -1), new Vector3D(0, 1, 0), 32), IsHitTestVisible = false };
         v.Children.Add(new ModelVisual3D { Content = new AmbientLight(Colors.White) });
-        v.Children.Add(new Viewport2DVisual3D { Geometry = quad, Visual = face, Material = paint, Transform = new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), 24)) });
+        v.Children.Add(new Viewport2DVisual3D { Geometry = quad, Visual = face, Material = paint, Transform = new RotateTransform3D(turn) });
         return v;
     }
 
@@ -245,7 +351,7 @@ static class Stage
     public static void Shoot(Card c, Func<bool> wanted, Action then)
     {
         if (N.IsIconic(c.W.H)) return; var ui = Dispatcher.CurrentDispatcher; double k = Shell.Scale; var fit = room.Width > 0 ? room : new System.Windows.Size(Look.W - 414, Look.H - 190); // the big preview's room, or about that much before it was ever open
-        Task.Run(() => { var pic = Photo(c.W.H, fit.Width * k, fit.Height * k); if (pic != null) ui.BeginInvoke((Action)(() => { if (!wanted()) return; Pics[c.W.H] = pic; Dress(c); then(); })); });
+        Task.Run(() => { var pic = Photo(c.W.H, fit.Width * k, fit.Height * k); if (pic != null) ui.BeginInvoke((Action)(() => { if (!wanted()) return; Pics[c.W.H] = pic; c.Fresh = true; Dress(c); then(); })); });
     }
     // no larger than it will be shown: a picture that is scaled only once, straight to its final size, stays sharp
     public static BitmapSource Photo(IntPtr h, double maxW, double maxH)

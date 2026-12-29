@@ -88,7 +88,7 @@ class Liquid : ShaderEffect
 float4 Shape : register(c0); // width, height, corner radius, width of the rounded edge
 float4 Valid : register(c1); // where there is a picture
 float4 Mix : register(c4); // x 1: the middle is left open. y 1: on an HDR screen
-float4 Tint : register(c2); float4 Opt : register(c3); // thickness, 1 dark -1 light 0 neither, how bright it is behind the whole panel
+float4 Tint : register(c2); float4 Opt : register(c3); // thickness, 1 dark -1 light 0 neither, how bright it is behind the whole panel, how much shade and haze
 static const float3 Grey = float3(.3, .59, .11);
 static float3 O = 0; static float T = 1; // what lies on the glass, and how much of what is behind it comes through
 // On an HDR screen Windows mixes light and not colour numbers, and changes how see-through a colour is by how bright it is: with this one it covers as much as Seen says (measured, not documented).
@@ -116,8 +116,8 @@ float4 main(float2 uv : TEXCOORD) : COLOR
         float t = i / 8.0; float3 w = float3(1 - t, 1 - abs(2 * t - 1), t) + .08; sum += tex2Dlod(fine, float4(Uv(p - way * push * (.93 + .14 * t)), 0, 0)).rgb * w; all += w;
     }
     float3 col = sum / all; float l = Opt.z; // the whole panel gets one shade, so nothing smoky shows
-    if (Opt.y > 0) Over(0, 1 - 1 / (1 + max(0, l - .45) * 2.7)); else if (Opt.y < 0) Over(1, 1 - 1 / (1 + max(0, .5 - l) * 2.7));
-    if (Opt.y >= 0) Over(1, .075 * (1 - l)); // over black it would not be there at all
+    if (Opt.y > 0) Over(0, Opt.w * (1 - 1 / (1 + max(0, l - .45) * 2.7))); else if (Opt.y < 0) Over(1, Opt.w * (1 - 1 / (1 + max(0, .5 - l) * 2.7)));
+    if (Opt.y >= 0) Over(1, Opt.w * .075 * (1 - l)); // over black it would not be there at all
     Over(Tint.rgb, Tint.a);
     float solid = 1 - T, own = max(1 - Mix.x, step(.18, a)); float3 on = O; // so far the middle: a shade that Windows lays over what is really there
     if (Mix.y > 0 && solid < .999)

@@ -70,7 +70,12 @@ static class Look
     public static bool Pale(string hex) { var c = (Color)ColorConverter.ConvertFromString(hex); return .299 * c.R + .587 * c.G + .114 * c.B > 165; } // white text would not show on it
     public static string OnKey { get { return Pale(KeyHex) ? "#1D1D1F" : "#FFFFFF"; } }
     // how milky the glass is: 0 clear, the default; .5 what the surfaces were drawn for
-    public static double Frost(double normal) { return Math.Max(0, Math.Min(.97, normal + (Opt.Num("glass", 0, 0, 1) - .5) * .8)); }
+    // the glass slider: at 0 nothing covers what is behind, in the middle as much as is normal for this piece, at 1 all of it
+    public static double Frost(double normal) { return Frost(normal, Opt.Num("glass", 0, 0, 1)); }
+    // the second slider: menus, notifications, widgets, search and all else there is to read in. The first one is for the dock, the top bar and glass icons
+    public static double Menus { get { return Opt.Num("menu glass", .7, 0, 1); } }
+    public static double Cover { get { return global::Glass.Mode == 2 ? Math.Pow(Menus, 1 / global::Glass.Steep) : Frost(Dark ? .5 : .6, Menus); } } // realtime: covers exactly as much as the slider says
+    public static double Frost(double normal, double slider) { return slider < .5 ? normal * slider * 2 : normal + (1 - normal) * (slider * 2 - 1); }
     static bool ReadDark()
     {
         string own = Opt.Text("look", "auto"); if (own != "auto") return own == "dark";
@@ -97,17 +102,23 @@ static class Look
     static void LoadPaper()
     {
         string now = PaperNow() + "|" + W + "x" + H + Dark; if (now == papered) return; papered = now;
+        Brush paper = Paper((int)W); // the original can be huge
+        Sharp = Paint(paper, W, H, 0, 0); SoftImage = Paint(paper, W, H, 18, 24); Soft = Back.From(SoftImage, 0, 0); Clear = Back.From(Paint(paper, W, H, 3, 6), 0, 0);
+    }
+    // the wallpaper to paint with, read this many pixels wide
+    public static Brush Paper(int wide)
+    {
         Brush paper = C(Dark ? "#1C2748" : "#8FB8DE");
         string file = WallpaperFile; if (file == "") paper = new SolidColorBrush(Color.FromRgb(Plain.R, Plain.G, Plain.B));
         if (File.Exists(file))
             try
             {
-                var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = (int)W; // the original can be huge
+                var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = wide;
                 bi.StreamSource = new MemoryStream(File.ReadAllBytes(file)); bi.EndInit(); bi.Freeze();
                 paper = new ImageBrush(bi) { Stretch = Stretch.UniformToFill };
             }
             catch (NotSupportedException) { } catch (IOException) { } catch (FileFormatException) { } catch (UnauthorizedAccessException) { }
-        Sharp = Paint(paper, W, H, 0, 0); SoftImage = Paint(paper, W, H, 18, 24); Soft = Back.From(SoftImage, 0, 0); Clear = Back.From(Paint(paper, W, H, 3, 6), 0, 0);
+        return paper;
     }
     static void LoadStyles()
     {
@@ -124,10 +135,10 @@ static class Look
         return Snap(c, w, h);
     }
 
-    public static BitmapSource Snap(FrameworkElement e, double w, double h)
+    public static BitmapSource Snap(FrameworkElement e, double w, double h, double scale = 1)
     {
         e.Measure(new Size(w, h)); e.Arrange(new Rect(0, 0, w, h)); e.UpdateLayout();
-        var t = new RenderTargetBitmap((int)w, (int)h, 96, 96, PixelFormats.Pbgra32); t.Render(e); t.Freeze();
+        var t = new RenderTargetBitmap((int)(w * scale), (int)(h * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32); t.Render(e); t.Freeze();
         return t;
     }
 
@@ -267,7 +278,7 @@ static class Look
 // A borderless window that never takes focus: the bar and the dock.
 class Overlay : Window
 {
-    public IntPtr H; public readonly TranslateTransform Slide = new TranslateTransform(); public bool Away; // for the menu bar's auto-hide
+    public IntPtr H; public readonly TranslateTransform Slide = new TranslateTransform(); public bool Away, Full; public DateTime Held, Until; // for the menu bar's auto-hide. Full: a fullscreen app is on its screen; Held: since when the pointer rests at the top there; Until: it is still sliding away
     public Overlay(FrameworkElement content, double x, double y, double w, double h, string title)
     {
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
@@ -276,7 +287,7 @@ class Overlay : Window
         SourceInitialized += (s, e) => { H = new WindowInteropHelper(this).Handle; N.SetWindowLong(H, -20, N.GetWindowLong(H, -20) | 0x08000080); if (Topmost) N.KeepInPeek(H); HwndSource.FromHwnd(H).AddHook(Stay); };
     }
     // WM_MOUSEACTIVATE: while another window of ours is in front, such as Search, Windows would still bring this one forward. Search then closed in the middle of a click here, and the click was lost
-    static IntPtr Stay(IntPtr h, int m, IntPtr w, IntPtr l, ref bool done) { if (m != 0x21) return IntPtr.Zero; done = true; return (IntPtr)3; }
+    public static IntPtr Stay(IntPtr h, int m, IntPtr w, IntPtr l, ref bool done) { if (m != 0x21) return IntPtr.Zero; done = true; return (IntPtr)3; }
 }
 
 class Item { public string Text, Key; public Action Do; public bool On; }
@@ -288,9 +299,37 @@ static class Pop
     public static IntPtr From; // the window search took the keyboard from
     public static bool IsOpen { get { return win != null; } }
 
+    // ---- over a fullscreen app a panel leaves it the keyboard: many games fold up the moment another window takes it. What is typed comes from the key hook in Stage instead
+    public static volatile bool Quiet; static IntPtr game;
+    // shortcut: an admin app hides its keys from the hook, so over one the panel takes the keyboard as usual
+    public static bool Over { get { IntPtr f = N.GetForegroundWindow(); if (!Stage.Hears || f == IntPtr.Zero || f != Shell.Filled) return false; return N.Reachable(f); } }
+    // keys for the panel. Not: anything with Alt or the Windows key, Ctrl+Alt+Q, Print Screen, the media keys
+    public static bool Takes(int k, bool ctrl, bool alt, bool win) { return !win && (!alt || ctrl && k != 0x51) && k != 0x2C && (k == 8 || k == 9 || k == 0x0D || k == 0x1B || k >= 0x20 && k <= 0x2E || k >= 0x30 && k <= 0x5A || k >= 0x60 && k <= 0x87 || k >= 0xBA && k <= 0xE2); }
+    public static void Typed(int vk, int scan, bool shift, bool ctrl, bool alt)
+    {
+        var w = win; if (w == null || !Quiet) return; var to = FocusManager.GetFocusedElement(w) as UIElement ?? w; var old = new byte[256]; N.GetKeyboardState(old); var now = (byte[])old.Clone();
+        now[0x10] = now[0xA0] = (byte)(shift ? 0x80 : 0); now[0x11] = now[0xA2] = (byte)(ctrl ? 0x80 : 0); now[0x12] = now[0xA5] = (byte)(alt ? 0x80 : 0); now[0xA1] = now[0xA3] = now[0xA4] = 0; now[vk] |= 0x80; N.SetKeyboardState(now);
+        try
+        {
+            foreach (var ev in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent }) { var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), Environment.TickCount, KeyInterop.KeyFromVirtualKey(vk)) { RoutedEvent = ev }; to.RaiseEvent(e); if (e.Handled) return; }
+            if (ctrl != alt) return; var s = new System.Text.StringBuilder(8); int n = N.ToUnicodeEx(vk, scan, now, s, 8, 0, N.Layout(game));
+            if (n > 0 && s[0] >= 32) TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, to, s.ToString(0, n)));
+        }
+        finally { N.SetKeyboardState(old); }
+    }
+    // such a panel does not hear of a click next to it or of another app coming to the front
+    static void Watch(Window p)
+    {
+        var t = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) }; t.Tick += (s, e) =>
+        {
+            if (win != p) { t.Stop(); return; } bool press = N.GetAsyncKeyState(1) < 0 || N.GetAsyncKeyState(2) < 0; if (!press && N.GetForegroundWindow() == game) return;
+            POINT at; N.GetCursorPos(out at); if (N.GetForegroundWindow() != game || N.Pid(N.At(at)) != N.Me) Close();
+        }; t.Start();
+    }
+
     public static void Close()
     {
-        var w = win; win = null; id = null;
+        var w = win; win = null; id = null; Quiet = false; Aside(null, 0, 0, null);
         if (w == null) return;
         w.Close(); Shell.Tidy(); IntPtr back = From; From = IntPtr.Zero; if (back != IntPtr.Zero && N.Pid(N.GetForegroundWindow()) == N.Me) N.SetForegroundWindow(back);
         N.DwmFlush(); // so the next panel does not photograph this one
@@ -302,14 +341,30 @@ static class Pop
     {
         var p = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, Topmost = true, Title = title, Left = x, Top = y, Content = body };
         if (w > 0) { p.Width = w; p.Height = h; } else p.SizeToContent = SizeToContent.WidthAndHeight;
-        win = p;
-        p.Deactivated += (s, e) => { if (win == p) Close(); };
-        p.Closing += (s, e) => { if (win == p) win = null; }; // closed from outside, as when the app quits
+        win = p; bool quiet = Over; if (quiet) { game = Shell.Filled; p.ShowActivated = false; p.SourceInitialized += (s, e) => { IntPtr h0 = new WindowInteropHelper(p).Handle; N.SetWindowLong(h0, -20, N.GetWindowLong(h0, -20) | 0x08000080); HwndSource.FromHwnd(h0).AddHook(Overlay.Stay); }; }
+        p.Deactivated += (s, e) => { if (win == p) Elsewhere(); };
+        p.Closing += (s, e) => { if (win == p) { win = null; Quiet = false; Aside(null, 0, 0, null); } }; // closed from outside, as when the app quits
         p.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
-        p.Show();
-        N.SetForegroundWindow(new WindowInteropHelper(p).Handle); p.Activate();
+        p.Show(); Quiet = quiet; if (quiet) Watch(p);
+        if (!quiet) { N.SetForegroundWindow(new WindowInteropHelper(p).Handle); p.Activate(); }
         if (focus != null) focus.Focus();
         body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110)));
+    }
+
+    // a second panel that belongs to the open one: its right edge at `right`, its top at y. null: away with it. leave: what Esc does
+    static Window side;
+    public static void Aside(FrameworkElement body, double right, double y, Action leave)
+    {
+        var old = side; side = null; if (old != null) { bool had = old.IsActive; old.Close(); if (had && win != null) win.Activate(); } if (body == null || win == null) return;
+        body.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); Size z = body.DesiredSize; double x = right - z.Width; var all = Panel(body, 28, Photo(x, y, z.Width, z.Height + 60), n => new Point(x, y)); bool quiet = Quiet;
+        var p = side = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, Topmost = true, ShowActivated = !quiet, Title = "Add a widget", Left = x - 16, Top = y - 16, Content = all, SizeToContent = SizeToContent.WidthAndHeight, Owner = win };
+        if (quiet) p.SourceInitialized += (s, e) => { IntPtr h0 = new WindowInteropHelper(p).Handle; N.SetWindowLong(h0, -20, N.GetWindowLong(h0, -20) | 0x08000080); HwndSource.FromHwnd(h0).AddHook(Overlay.Stay); };
+        p.Deactivated += (s, e) => { if (side == p) Elsewhere(); }; p.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { e.Handled = true; leave(); } }; p.Show(); all.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
+    }
+    // one of the two lost the keyboard: only if it did not go to the other one, both close. That is known a moment later
+    static void Elsewhere()
+    {
+        var w = win; if (side == null) { Close(); return; } w.Dispatcher.BeginInvoke((Action)(() => { if (win != w || w == null) return; IntPtr f = N.GetForegroundWindow(); if (f != new WindowInteropHelper(w).Handle && (side == null || f != new WindowInteropHelper(side).Handle)) Close(); }), System.Windows.Threading.DispatcherPriority.Input);
     }
 
     // a panel with a shadow
@@ -318,7 +373,8 @@ static class Pop
         var root = new Grid { Margin = new Thickness(16) };
         var shade = new Border { CornerRadius = new CornerRadius(radius), Background = Brushes.Black, Margin = new Thickness(1), Effect = Look.Shadow(16, .35) }; root.Children.Add(shade); // only around the panel: the middle of the glass may be open
         shade.SizeChanged += (s, e) => { double w = shade.ActualWidth, h = shade.ActualHeight, r = Math.Min(radius, Math.Min(w, h) / 2); shade.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-60, -60, w + 120, h + 120)), new RectangleGeometry(new Rect(1, 1, Math.Max(0, w - 2), Math.Max(0, h - 2)), r, r)); };
-        root.Children.Add(Look.Glass(radius, Look.Frost(Look.Dark ? .5 : .6), () => behind, at)); root.Children.Add(inner);
+        var glass = Look.Glass(radius, Look.Cover, () => behind, at); glass.Veil = Look.Frost(1, Look.Menus); root.Children.Add(glass); root.Children.Add(inner);
+        if (global::Glass.Mode == 2 && glass.Veil < 1) inner.Effect = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 5, Opacity = 1 - glass.Veil, Color = Look.Dark ? Colors.Black : Colors.White }; // clear glass no longer keeps bright things behind the words down, so the words bring their own edge
         return root;
     }
     public static Back Photo(double x, double y, double w, double h) { return Back.Screen(new Rect(x - 30, y - 30, w + 60, h + 60)) ?? Look.Soft; }
@@ -358,7 +414,7 @@ static class Pop
     public static void Notices(Rect s)
     {
         if (Toggle("notices" + s.X)) { id = null; return; }
-        double w = global::Notices.Width + 32, h = s.Height - Bar.Height - 6; var at = new Point(s.Right - w, s.Y + Bar.Height + 2);
+        double w = global::Notices.Across, h = s.Height - Bar.Height - 6; var at = new Point(s.Right - w, s.Y + Bar.Height + 2);
         Open(global::Notices.Body(Back.Screen(new Rect(at.X, at.Y, w, h)) ?? Look.Soft, at, h), at.X, at.Y, w, h, "Notification Center", null);
     }
 
@@ -509,11 +565,11 @@ static class Bar
     public static bool Free(Rect screen, out double lo, out double hi)
     {
         lo = screen.Left; hi = screen.Right; DockPanel row; if (Shell.HideBar || !Rows.TryGetValue(screen, out row) || row.ActualWidth == 0) return false; var root = (UIElement)row.Parent;
-        foreach (FrameworkElement e in row.Children) { if (!e.IsVisible) continue; if (DockPanel.GetDock(e) == Dock.Left) lo = Math.Max(lo, screen.X + e.TranslatePoint(new Point(e.ActualWidth, 0), root).X); else hi = Math.Min(hi, screen.X + e.TranslatePoint(new Point(), root).X); } return true;
+        foreach (FrameworkElement e in row.Children) { if (e.Visibility != Visibility.Visible) continue; if (DockPanel.GetDock(e) == Dock.Left) lo = Math.Max(lo, screen.X + e.TranslatePoint(new Point(e.ActualWidth, 0), root).X); else hi = Math.Min(hi, screen.X + e.TranslatePoint(new Point(), root).X); } return true;
     }
     public static FrameworkElement Build(Rect screen)
     {
-        double originX = screen.X; var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Frost(Look.Dark ? .25 : .45), () => Look.Soft, s => new Point(0, 0)));
+        double originX = screen.X; var root = new Grid(); root.Children.Add(Look.Glass(0, Look.Frost(Look.Dark ? .25 : .45), () => Glass.Mode == 2 ? Look.Clear : Look.Soft, s => new Point(0, 0)));
         double k = Height / 28; var row = new DockPanel { LastChildFill = false, Margin = new Thickness(8, 1, 14, 1), LayoutTransform = new ScaleTransform(k, k) }; root.Children.Add(row); Rows[screen] = row;
         root.MouseDown += (s, e) => Pop.Close();
         Func<UIElement, string, Dock, Action<double>, Button> add = (c, name, side, act) =>

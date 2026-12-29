@@ -16,52 +16,65 @@ using System.Windows.Threading;
 
 static class Shell
 {
-    public const string Version = "2.1", Name = "MacShell"; static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
+    public const string Version = "2.2", Name = "MacShell"; static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
     static readonly List<Overlay> bars = new List<Overlay>();
-    static Overlay dockWin; static Dock2 dock;
+    public static IntPtr Filled; // the app in front, if it fills a whole screen
+    static Overlay dockWin; static Dock2 dock; static bool dockFull; static DateTime dockHeld, dockUntil; // a fullscreen app is on the main screen; since when the pointer rests at the bottom there; until when the dock is still sliding away
     static List<Win> wins = new List<Win>();
     static string screens, look, docks, tops, rest, paper = ""; static int tick;
     public static IntPtr Active; // the user's window in front, never one of ours
 
     public static void Log(Exception e) { try { File.AppendAllText(Path.Combine(Dir, "error.log"), DateTime.Now + "  " + e + "\r\n"); } catch (IOException) { } }
-    public static void Say(string s) { MessageBox.Show(s, "MacShell", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly); }
+    public static void Say(string s) { Black.Hide(); MessageBox.Show(s, "MacShell", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly); }
     public static bool Ask(string s) { return MessageBox.Show(s, "MacShell", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel, MessageBoxOptions.DefaultDesktopOnly) == MessageBoxResult.OK; }
 
     // file names as arguments; a drive such as C:\ needs its last backslash doubled
     public static string Quote(string[] files) { return string.Join(" ", files.Select(f => "\"" + f + (f.EndsWith("\\") ? "\\" : "") + "\"")); }
     public static void Run(string file, string args = "")
     {
-        try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); }
-        catch (System.ComponentModel.Win32Exception e) { if (e.NativeErrorCode != 1223) Say("Could not open " + file + ".\n" + e.Message); }
-        catch (FileNotFoundException e) { Say("Could not open " + file + ".\n" + e.Message); }
+        Leave(() =>
+        {
+            try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception e) { if (e.NativeErrorCode != 1223) Say("Could not open " + file + ".\n" + e.Message); }
+            catch (FileNotFoundException e) { Say("Could not open " + file + ".\n" + e.Message); }
+        });
+    }
+    // opens something from over a fullscreen app. A game that folds up without the keyboard hands the front to just any window while it does, so it goes first
+    public static void Leave(Action go)
+    {
+        IntPtr g = Filled; if (!Pop.Over || bars.Count == 0) { go(); return; } Action front = () => { N.Keys(0xE8); N.SetForegroundWindow(bars[0].H); }; front(); int n = 0; // a key of our own: else Windows would not let us
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) }; t.Tick += (s, e) => { if (++n < 10 && !N.IsIconic(g)) return; t.Stop(); front(); go(); }; t.Start();
     }
 
-    [STAThread]
-    static int Main(string[] a)
+    // called by Black, where the program starts
+    public static int Main(string[] a)
     {
         string mode = a.Length > 0 ? a[0] : "";
         if (mode == "--watch") { Taskbar.Watch(int.Parse(a[1])); return 0; }
         if (mode == "--restore") { Taskbar.Restore(); return 0; }
+        if (mode == "--winl") return WinL.Allow(a.Length > 1 ? a[1] : "");
         if (mode == "--selftest") return SelfTest();
         if (mode == "--render") { Render(a[1]); return 0; }
 
-        bool first;
+        bool first, login = mode == "--login", early = login && Black.On;
         using (var one = new Mutex(true, "MacShell.SingleInstance", out first))
         {
-            if (!first) { IntPtr there = N.FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, "Menu bar"); if (there == IntPtr.Zero) Say("MacShell is already running."); else { N.AllowSetForegroundWindow(-1); N.PostMessage(there, 0x312, (IntPtr)6, IntPtr.Zero); } return 1; } // opening it again shows the settings
-            Listed();
+            if (!first && login) return 0; if (!first) { IntPtr there = N.FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, "Menu bar"); if (there == IntPtr.Zero) Say("MacShell is already running."); else { N.AllowSetForegroundWindow(-1); N.PostMessage(there, 0x312, (IntPtr)6, IntPtr.Zero); } return 1; } // opening it again shows the settings
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.DispatcherUnhandledException += (s, e) => { Log(e.Exception); e.Handled = true; app.Shutdown(1); Say("MacShell hit a problem and closed. The details are in error.log."); };
             app.SessionEnding += (s, e) => Quit();
             try
             {
-                Apps.First(); Apps.LoadPins(); WinSettings.Load();
                 Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--watch " + N.Me) { UseShellExecute = false });
-                Taskbar.Hide();
-                Build(); AddTray();
-                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => app.Dispatcher.BeginInvoke((Action)Refresh);
-                Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) => app.Dispatcher.BeginInvoke((Action)Refresh);
-                var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) }; t.Tick += (s, e) => Tick(); t.Start();
+                Action start = () =>
+                {
+                    Listed(); Apps.First(); Apps.LoadPins(); WinSettings.Load(); Taskbar.Hide();
+                    Build(); LockScreen.Top(); AddTray();
+                    Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => app.Dispatcher.BeginInvoke((Action)Refresh);
+                    Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) => app.Dispatcher.BeginInvoke((Action)Refresh);
+                    var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) }; t.Tick += (s, e) => Tick(); t.Start(); if (login) Black.Calm(); if (early) { Black.Note("dock and bar"); Black.Save(); }
+                };
+                if (early) { Black.Note("loaded"); Look.Load(); Black.Note("wallpaper"); Stage.Hear(); LockScreen.Listen(); LockScreen.Shown = () => { Black.Hide(); Black.Note("lock screen"); AtStart.Then(() => Taskbar.There, start); }; LockScreen.Open(90); } else start(); // Windows' own desktop may not be there yet
                 app.Run();
             }
             catch (Exception e) { Log(e); Say("MacShell could not start.\n" + e.Message); }
@@ -82,8 +95,8 @@ static class Shell
         foreach (Rect s in Screens()) { var b = new Overlay(new Grid(), s.X, s.Y, s.Width, 28, "Menu bar"); b.Show(); bars.Add(b); if (HideBar) { b.Away = true; b.Slide.Y = -60; } }
         dockWin = new Overlay(new Grid(), 0, Look.H - Dock2.WinH, Look.W, Dock2.WinH, "Dock"); dockWin.Show();
         FillBars(); FillDock(wins.Count + Apps.Pins.Count); Reserve();
-        IntPtr h = bars[0].H; HwndSource.FromHwnd(h).AddHook(Hotkeys);
-        N.RegisterHotKey(h, 1, 3, 0x51); if (!N.RegisterHotKey(h, 2, 9, 0x20)) Log(new Exception("Win+Alt+Space is taken by another app, so search only opens with a click")); Stage.Listen(h); Banner.Listen(); Island.Listen(); // Ctrl+Alt+Q, Win+Alt+Space (Claude uses Ctrl+Alt+Space)
+        IntPtr h = bars[0].H; foreach (var b in bars) HwndSource.FromHwnd(b.H).AddHook(Hotkeys); // on all: a second start of MacShell writes to whichever bar it finds
+        N.RegisterHotKey(h, 1, 3, 0x51); if (!N.RegisterHotKey(h, 2, 9, 0x20)) Log(new Exception("Win+Alt+Space is taken by another app, so search only opens with a click")); Stage.Listen(h); Banner.Listen(); Island.Listen(); LockScreen.Listen(); // Ctrl+Alt+Q, Win+Alt+Space (Claude uses Ctrl+Alt+Space)
         tick = 0; Tick();
     }
     // what everything on the screen was last drawn from
@@ -143,7 +156,9 @@ static class Shell
         tray.MouseUp += (s, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) show.Invoke(tray, null); }; // left click opens it too
     }
 
-    public static Rect DockNow { get { return dock == null || dock.Hidden || !dockWin.IsVisible ? Rect.Empty : dock.Area; } }
+    // where the red part for the island goes on this screen. stands: the dock is there and turns into it
+    public static Rect Floor(Rect s, out bool stands) { stands = s.X == 0 && s.Y == 0 && dockWin.IsVisible && !dock.Hidden && !Taskbar.UserHides; return DropZone.Place(s, dock.Area.Width, Dock2.PanelH, stands ? dock.Foot : Dock2.Below); }
+    public static void DockGives(bool way) { dock.Give(way); }
     public static bool HideBar { get { return Opt.Get("hide menu bar", false); } }
     public static bool MacButtons; static bool under;
     public static void Flip(string name, bool now) { Opt.Set(name, !now); Refresh(); }
@@ -167,14 +182,14 @@ static class Shell
         if (dockWin == null || back) return; string s0 = screens, l0 = look, d0 = docks, t0 = tops, r0 = rest; bool buttons = MacButtons; Note();
         if (s0 != screens)
         {
-            Pop.Close(); Live.Rest(); Lights.Clear(); foreach (var b in bars) { Strip(b, 1); b.Close(); } bars.Clear(); Strip(dockWin, 1); dockWin.Close(); kept.Clear();
+            Pop.Close(); NowPlaying.End(); Live.Rest(); Lights.Clear(); foreach (var b in bars) { Strip(b, 1); b.Close(); } bars.Clear(); Strip(dockWin, 1); dockWin.Close(); kept.Clear();
             Build(); return;
         }
         bool all = l0 != look; if (!all && r0 == rest && d0 == docks && t0 == tops) return;
         if (all) { Pop.Close(); Look.Load(); Settings.Redraw(); }
         if (all || t0 != tops) FillBars(); if (all || d0 != docks) FillDock(dock.Items.Count);
         bool circles = Lights.Changed(); if (all || buttons != MacButtons || circles) Lights.Clear(); if (circles && !all) Settings.Redraw();
-        Stage.Listen(bars[0].H); Banner.Listen(); Island.Listen(); ReserveSoon(); Tidy(); tick = 0;
+        Stage.Listen(bars[0].H); Banner.Listen(); Island.Listen(); LockScreen.Listen(); ReserveSoon(); Tidy(); tick = 0;
     }
     // pictures live outside what .NET counts, so after many redraws it would let hundreds of megabytes lie around. Once nothing has changed for two seconds
     static DispatcherTimer tidy;
@@ -187,7 +202,8 @@ static class Shell
     // search takes the keyboard before it opens: what is typed meanwhile then waits for it, and typing elsewhere cannot make Windows refuse it the front
     static IntPtr Hotkeys(IntPtr h, int m, IntPtr w, IntPtr l, ref bool done)
     {
-        if (m == 0x312) { done = true; int id = (int)w; if (id == 1) Quit(); else if (id == 6) Settings.Show(); else if (id == 2 || id == 5) { if (!Pop.IsOpen) { Pop.From = N.GetForegroundWindow(); N.SetForegroundWindow(h); } Pop.Search(); } else Stage.Open(id == 4); }
+        if (m == 0x47 && (Marshal.ReadInt32(l, 2 * IntPtr.Size + 16) & 4) == 0) Island.Above(h); // the bar went up or down among the windows
+        if (m == 0x312) { done = true; if (LockScreen.On) return IntPtr.Zero; int id = (int)w; if (id == 1) Quit(); else if (id == 6) Settings.Show(); else if (id == 2 || id == 5) { if (!Pop.IsOpen && !Pop.Over) { Pop.From = N.GetForegroundWindow(); N.SetForegroundWindow(h); } Pop.Search(); } else Stage.Open(id == 4); }
         return IntPtr.Zero;
     }
 
@@ -206,7 +222,7 @@ static class Shell
 
     static void Tick()
     {
-        if (back) return;
+        if (back || LockScreen.On || LockScreen.Leaving) return;
         double k = Scale; IntPtr f = N.GetForegroundWindow();
         bool ours = f != Settings.H && N.Pid(f) == N.Me; string cls = N.Class(f);
         bool desktop = cls == "Progman" || cls == "WorkerW" || f == IntPtr.Zero;
@@ -217,29 +233,32 @@ static class Shell
 
         // step aside for fullscreen games and videos
         POINT p; N.GetCursorPos(out p); var m = new Point(p.X / k, p.Y / k); bool edge = false;
-        int i = 0; bool gameOnMain = false, full0 = false;
+        int i = 0; bool gameOnMain = false, full0 = false; IntPtr fills = IntPtr.Zero;
         foreach (Rect s in Screens())
         {
-            bool full = Active != IntPtr.Zero && !N.IsIconic(Active) && Covers(a, s) && !(N.IsZoomed(Active) && (N.GetWindowLong(Active, -16) & 0xC00000) == 0xC00000); // maximized is not fullscreen
-            if (i < bars.Count) { MenuBar(bars[i], s, m); Visible(bars[i++], !full); } if (Island.On(s)) Visible(Island.Me.Win, !full && Island.Me.Here); Island.Fit();
-            if (s.X == 0 && s.Y == 0) gameOnMain = full; if (full && s.Contains(m)) full0 = true;
+            bool song = NowPlaying.On(s), full = song || Active != IntPtr.Zero && !N.IsIconic(Active) && Covers(a, s) && !(N.IsZoomed(Active) && (N.GetWindowLong(Active, -16) & 0xC00000) == 0xC00000); // maximized is not fullscreen
+            if (i < bars.Count) { var b = bars[i++]; Visible(b, MenuBar(b, s, m, full)); }
+            if (Island.On(s)) { bool over = full && Opt.Get("island fullscreen", false); Visible(Island.Me.Win, (!full || over) && !song && Island.Me.Here); if (over && !song && tick % 10 == 0 && !Stage.Showing) Island.Raise(); } Island.Fit(); // a game that comes to the front may put itself on top
+            if (full && !song) fills = Active; if (s.X == 0 && s.Y == 0) gameOnMain = full; if (full && s.Contains(m)) full0 = true;
             edge |= !full && m.X >= s.Left && m.X < s.Right && m.Y >= s.Bottom - 2 && m.Y <= s.Bottom;
         }
-        Visible(dockWin, !gameOnMain);
-
-        Corners.Tick(p, !(full0 && Active != IntPtr.Zero));
-        TaskbarHold(edge, p, system && !cls.StartsWith("Shell_"), cls.StartsWith("Shell_"));
+        Filled = fills; Corners.Tick(p, !(full0 && Active != IntPtr.Zero));
+        TaskbarHold(edge && !Island.Held, p, system && !cls.StartsWith("Shell_"), cls.StartsWith("Shell_"));
 
         // with auto-hide on, the dock comes out at the bottom edge, above the Windows taskbar
         Rect area = dock.Area;
         double up = Taskbar.Raised((int)(Look.H * k)) / k; var reach = new Rect(area.X - 10, area.Y - up - 30, area.Width + 20, area.Height + up + 30);
-        bool near = m.X >= 0 && m.X < Look.W && m.Y <= Look.H && (m.Y >= Look.H - Math.Max(2, up) || !dock.Hidden && reach.Contains(m));
-        bool hide = Taskbar.UserHides && !near && !Pop.IsOpen && !Peek.IsOpen && !dock.Dragging && !dock.Calling;
-        if (dock.Hidden && !hide && !gameOnMain) dock.SetBehind(Back.Screen(dock.Wide) ?? Look.Clear);
-        dock.Place(hide, up);
+        bool floor = m.X >= 0 && m.X < Look.W && m.Y <= Look.H && m.Y >= Look.H - Math.Max(2, up), starts = gameOnMain && !dockFull, may = Opt.Get("fullscreen dock", true); dockFull = gameOnMain; var now0 = DateTime.UtcNow;
+        // over a fullscreen app it comes like the menu bar does: once the pointer has rested at the edge, or with search. Many apps, not only games, fill the screen without a normal window frame
+        if (!floor || !gameOnMain || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None) dockHeld = now0;
+        bool wanted = BarDown(Taskbar.UserHides, gameOnMain, dock.Hidden, floor, floor || reach.Contains(m), (now0 - dockHeld).TotalSeconds) || Pop.IsOpen || Peek.IsOpen || dock.Dragging || dock.Calling && !gameOnMain;
+        bool hide = (gameOnMain || Taskbar.UserHides) && (Island.Held || !wanted) || gameOnMain && !may || starts, comes = dock.Hidden && !hide;
+        if (gameOnMain) { standing = ""; if (comes) dock.Fill(null, 0); if (hide && !dock.Hidden) dockUntil = starts ? now0 : now0.AddSeconds(.5); } // no strip over an app that keeps the whole screen, and nothing slides over a game that just starts
+        if (comes) dock.SetBehind(Back.Screen(dock.Wide) ?? Look.Clear);
+        dock.Place(hide, up); Visible(dockWin, !gameOnMain || !hide || now0 < dockUntil); if (gameOnMain && comes) Island.Raise();
         if (!Taskbar.UserHides && !under && !gameOnMain) Blend(k, up);
 
-        if (tick++ % 5 != 0) return; if (Taskbar.UserHides || under) standing = "";
+        if (tick++ % 5 != 0) return; WinL.Set(); if (Taskbar.UserHides || under) standing = "";
         if (!Taskbar.Shown) Taskbar.Conceal();
         string now = N.Wallpaper(); bool other = now != paper; paper = now; // the Settings app changes the wallpaper without telling anyone
         if (Taskbar.TurnedOff() || other) { Refresh(); return; }
@@ -250,14 +269,19 @@ static class Shell
     // the window each menu bar speaks for: the last used one that is showing on its own screen
     static Win Front(Rect s) { return wins.Where(w => !N.IsIconic(w.H) && On(System.Windows.Forms.Screen.FromHandle(w.H), s)).OrderBy(w => Stage.Age(w.H)).FirstOrDefault(); }
     // with auto-hide on, the bar drops over whatever is there at the top edge and leaves with the pointer, like the dock
-    static void MenuBar(Overlay b, Rect s, Point m)
+    // Over a fullscreen app it comes once the pointer has rested at the edge. It only lies on top: the app keeps its size and resolution. Returns whether there is something of it to see
+    // shortcut: a game in exclusive fullscreen draws over everything, so there it stays unseen; borderless and normal Windows 11 fullscreen work
+    static bool MenuBar(Overlay b, Rect s, Point m, bool full)
     {
-        bool inside = m.X >= s.Left && m.X < s.Right && m.Y >= s.Top;
-        bool want = !HideBar || (b.Away ? inside && m.Y <= s.Top + 1 : inside && m.Y < s.Top + Bar.Height + 4 || Pop.IsOpen);
-        if (want != b.Away) return;
-        b.Away = !b.Away; if (!b.Away) { b.Topmost = false; b.Topmost = true; }
-        b.Slide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(b.Away ? -Bar.Height : 0, TimeSpan.FromSeconds(.5)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        var now = DateTime.UtcNow; bool inside = m.X >= s.Left && m.X < s.Right && m.Y >= s.Top, edge = inside && m.Y <= s.Top + 1;
+        if (full != b.Full) { b.Full = full; if (full || !HideBar) { b.Away = full; b.Until = now; b.Slide.BeginAnimation(TranslateTransform.YProperty, null); b.Slide.Y = full ? -Bar.Height : 0; } }
+        if (!edge || !full || !Opt.Get("fullscreen bar", true) || System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None) b.Held = now;
+        bool want = BarDown(HideBar, full, b.Away, edge, inside && m.Y < s.Top + Bar.Height + 4 || Pop.IsOpen, (now - b.Held).TotalSeconds);
+        if (want != b.Away) return !full || !b.Away || now < b.Until;
+        b.Away = !b.Away; b.Until = now.AddSeconds(.5); if (!b.Away) { b.Topmost = false; b.Topmost = true; }
+        b.Slide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(b.Away ? -Bar.Height : 0, TimeSpan.FromSeconds(.5)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } }); return true;
     }
+    public static bool BarDown(bool hides, bool full, bool away, bool edge, bool near, double held) { return !hides && !full || (away ? edge && (!full || held >= .7) : near); }
 
     // the real taskbar comes out after the pointer has rested on the bottom edge for a while, and goes a second after the pointer has left it
     public static readonly TimeSpan Hold = TimeSpan.FromSeconds(2.5);
@@ -312,7 +336,7 @@ static class Shell
         if (!N.PostMessage(h, 0x112, (IntPtr)cmd, IntPtr.Zero) && Marshal.GetLastWin32Error() == 5)
             Say("\u201C" + N.Title(h) + "\u201D runs as administrator, so Windows only lets you control it with its own buttons.");
     }
-    public static void Raise(IntPtr h) { if (N.IsIconic(h)) Command(h, 0xF120); N.SetForegroundWindow(h); }
+    public static void Raise(IntPtr h) { Leave(() => { if (N.IsIconic(h)) Command(h, 0xF120); N.SetForegroundWindow(h); }); }
 
     // to the front, on the screen it was picked from. admin windows and ones that hang cannot be moved, so they come forward where they are
     static void Bring(IntPtr h, Rect s)
@@ -336,11 +360,12 @@ static class Shell
             R("About This PC", "ms-settings:about"), null,
             I("MacShell Settings\u2026", () => Settings.Show()), R("Windows Settings\u2026", "ms-settings:"), R("Microsoft Store\u2026", "ms-windows-store:"), null,
             R("Force Quit (Task Manager)\u2026", "taskmgr.exe"), null,
+            // no question first. Nothing is forced, so Windows still waits for an app with unsaved work
             I("Sleep", () => N.SetSuspendState(false, false, false)),
-            I("Restart\u2026", () => { if (Ask("Restart the PC now? Apps will ask you to save.")) Run("shutdown.exe", "/r /t 0"); }),
-            I("Shut Down\u2026", () => { if (Ask("Shut down the PC now? Apps will ask you to save.")) Run("shutdown.exe", "/s /t 0"); }), null,
-            I("Lock Screen", () => N.LockWorkStation(), "Win+L"),
-            I("Log Out\u2026", () => { if (Ask("Log out now? Apps will ask you to save.")) N.ExitWindowsEx(0, 0); }), null, I("Quit and Return to Windows", Quit, "Ctrl+Alt+Q") };
+            I("Restart", () => Run("shutdown.exe", "/r /t 0")),
+            I("Shut Down", () => Run("shutdown.exe", "/s /t 0")), null,
+            I("Lock Screen", LockScreen.Open, "Win+L"),
+            I("Log Out", () => N.ExitWindowsEx(0, 0)), null, I("Quit and Return to Windows", Quit, "Ctrl+Alt+Q") };
     }
 
     public static IEnumerable<Item> AppMenu(Rect s)
@@ -411,13 +436,13 @@ static class Shell
     static void PutBack()
     {
         if (back) return;
-        back = true; if (tray != null) tray.Dispose(); Lights.Clear();
+        back = true; if (WinL.On && !LockScreen.On) WinL.Free(); if (tray != null) tray.Dispose(); Lights.Clear();
         foreach (var b in bars) Strip(b, 1); if (dockWin != null) Strip(dockWin, 1); Taskbar.Restore();
     }
 
     static string StartupLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Mac Shell.lnk"); } }
     static string MenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk"); } }
-    public static bool AutoStart { get { return Linked(StartupLink); } set { Link(StartupLink, value); } }
+    public static bool AutoStart { get { return Linked(StartupLink); } set { Link(StartupLink, value); if (!value && Opt.Get("lock at start", false)) AtStart.Switch(false); } }
     // an entry in the Start menu makes it an app for Windows too
     public static bool InMenu { get { return Linked(MenuLink); } set { Link(MenuLink, value); Opt.Set("start menu", value); } }
     // added once; after that only the switch in the settings decides
@@ -427,7 +452,7 @@ static class Shell
     static void Link(string file, bool on)
     {
         if (!on) { if (Linked(file)) File.Delete(file); return; }
-        dynamic l = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(file); l.TargetPath = System.Reflection.Assembly.GetExecutingAssembly().Location; l.WorkingDirectory = Dir; l.Save();
+        dynamic l = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(file); l.TargetPath = System.Reflection.Assembly.GetExecutingAssembly().Location; l.WorkingDirectory = Dir; l.Arguments = file == StartupLink ? "--login" : ""; l.Save();
     }
 
     // draws the real surfaces into PNG files without opening a window or touching the taskbar
@@ -462,6 +487,7 @@ static class Shell
         using (var f = File.Create(Path.Combine(dir, "mac shell " + name + ".png"))) enc.Save(f);
     }
 
+    [System.Runtime.InteropServices.DllImport("msvcrt.dll", EntryPoint = "memcpy", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)] static extern IntPtr Copy(byte[] to, IntPtr from, IntPtr n);
     static int SelfTest()
     {
         var bad = new List<string>(); Action<bool, string> ok = (v, n) => { if (!v) bad.Add(n); };
@@ -485,6 +511,24 @@ static class Shell
         ok(Finder.IsType(".txt") && Finder.IsType(".7z") && !Finder.IsType("txt") && !Finder.IsType(".") && !Finder.IsType(".a b") && !Finder.IsType("..\\x"), "file types in search");
         ok(!Finder.Usable("") && !Finder.Usable(null) && !Finder.Usable("  ") && !Finder.Usable("a|b") && Finder.Usable(Dir), "search skips results without a real file");
         Stage.Used((IntPtr)1); Stage.Used((IntPtr)2); Stage.Used((IntPtr)1); Stage.Used(IntPtr.Zero); ok(Stage.Age((IntPtr)1) == 0 && Stage.Age((IntPtr)2) == 1 && Stage.Age((IntPtr)3) == int.MaxValue, "the switcher remembers what was used last");
+        int gm = Glass.Mode; Glass.Mode = 2; ok(Math.Abs(Math.Pow(Look.Cover, Glass.Steep) - Look.Menus) < .0001, "menus are covered as much as their slider says"); Glass.Mode = gm;
+        ok(Live.Safe(() => Copy(new byte[64], (IntPtr)64, (IntPtr)64)) != null && Live.Safe(() => { }) == null, "memory that is gone does not end the program");
+        foreach (int c in new[] { 0xFFFFFF, 0, 0xFF2010, 0x20C0FF }) { var w = NowPlaying.Soak(Enumerable.Repeat(c, 64).ToArray(), 8, 8, 320, 180); ok(w.Px.Length == 57600 && w.Px.All(p => (.299 * (p >> 16 & 255) + .587 * (p >> 8 & 255) + .114 * (p & 255)) < 112) && .299 * w.Deep.R + .587 * w.Deep.G + .114 * w.Deep.B < 45 && Math.Min(w.Pale.R, Math.Min(w.Pale.G, w.Pale.B)) > 190, "white words show on the colours of a cover " + c.ToString("X6")); }
+        { var half = Enumerable.Range(0, 400).Select(i => i % 20 < 10 ? unchecked((int)0xFF2040C0) : unchecked((int)0xFFE0D0A0)).ToArray(); var tiny = System.Windows.Media.Imaging.BitmapSource.Create(20, 20, 96, 96, PixelFormats.Bgr32, null, half, 80); var twice = Upscale.To(tiny, 80); var got80 = new int[80 * 80]; ok(twice.PixelWidth == 80 && Upscale.To(tiny, 24) == tiny, "small covers get larger, others stay"); twice.CopyPixels(got80, 320, 0); Func<int, int, bool> like = (a, b) => Enumerable.Range(0, 3).All(k => Math.Abs((a >> 8 * k & 255) - (b >> 8 * k & 255)) < 26); ok(like(got80[40 * 80 + 12], 0x2040C0) && like(got80[40 * 80 + 68], 0xE0D0A0) && like(got80[40 * 80 + 36], 0x2040C0) && like(got80[40 * 80 + 43], 0xE0D0A0), "and keep their colours, with a sharp edge between them"); }
+        { var l = Lyrics.Read("[ar:x]\n[00:05.50]one\n[00:20.00][00:08.25] two \n[00:12.00]\n"); ok(l.Lines.SequenceEqual(new[] { "\u266A", "one", "two", "\u266A", "two" }) && l.At[2] == 8.25 && Lyrics.Read("no times") == null && Lyrics.Now(l.At, 0) == 0 && Lyrics.Now(l.At, 8.24) == 1 && Lyrics.Now(l.At, 99) == 4 && Lyrics.Now(l.At, -1) == -1, "timed lyrics");
+          ok(Lyrics.Asks("Band - Song! (prod. x)", "Uploader").SequenceEqual(new[] { "Band Song!", "Song! Uploader" }) && Lyrics.Asks("Song [live] feat. Y", "Band - Topic").SequenceEqual(new[] { "Song Band" }), "what lyrics are looked up with");
+          ok(Lyrics.Same("SONG!", "Band!", "Band - Song! (prod. x)", "Uploader") && Lyrics.Same("Song (feat. Y)", "Band\0Y", "song", "BAND") && !Lyrics.Same("Song", "Other", "Band - Song", "Uploader") && !Lyrics.Same("Another", "Band", "Band - Song", "Band"), "only lyrics of the same song"); }
+        ok(Lyrics.Bare("{\"lyrics\":\"Paroles de la chanson X par Y\\r\\none\\n\\n\\n\\ntwo\\n\"}").Lines.SequenceEqual(new[] { "one", "", "two" }) && Lyrics.Bare("{\"error\":\"No lyrics found\"}") == null && Lyrics.Bare("<html>") == null, "lyrics from the second service");
+        { Func<string, string, int, string, string> rec = (t, a, d, w) => "{\"trackName\":\"" + t + "\",\"artistName\":\"" + a + "\",\"duration\":" + d + ",\"plainLyrics\":\"plain\",\"syncedLyrics\":" + w + "}"; Func<double, Lyrics> pick = d => Lyrics.Pick(Windows.Data.Json.JsonArray.Parse("[" + rec("Wrong", "Band", 100, "\"[00:01.00]no\"") + "," + rec("Song", "Band", 130, "\"[00:01.00]long\"") + "," + rec("Song", "Band", 101, "\"[00:01.00]right\"") + "]"), "Song", "Band", d); ok(pick(100).Lines[0] == "right" && !pick(100).Loose && pick(60).Loose, "the lyrics of the right version, and none for certain when none fits");
+          Func<string, double, Lyrics> cut = (t, d) => Lyrics.Pick(Windows.Data.Json.JsonArray.Parse("[" + string.Join(",", new[] { 117, 143, 117 }.Select(x => rec("Song", "Band", x, "\"[00:05.00]a\\n[01:50.00]b\""))) + "]"), t, "Band", d); ok(cut("Song", 143).Loose && !cut("Song", 117).Loose && cut("Song (slowed)", 143).At == null, "times that belong to the song and not to its video");
+          var v = Video.Read("[{\"videoID\":\"other\",\"segments\":[{\"segment\":[0,99]}]},{\"videoID\":\"abc\",\"segments\":[{\"segment\":[50,60]},{\"segment\":[0,20]},{\"segment\":[15,25.5]}]}]", "abc", 140); ok(v.Length == 2 && Video.Song(v, 10) == 0 && Video.Song(v, 25.5) == 0 && Video.Song(v, 45.5) == 20 && Video.Song(v, 55) == 24.5 && Video.Song(v, 70) == 34.5 && Video.Read("Not Found", "abc", 1).Length == 0, "the song in a video with breaks");
+          { var a = Film.Fit(854, 480, 638, 359); var b = Film.Fit(640, 480, 640, 360); ok(a.L == 0 && a.T == 0 && a.R == 638 && a.B == 359 && b.L == 80 && b.R == 560 && b.T == 0 && b.B == 360, "a video fits in the place of the cover"); }
+          { var a = Enumerable.Repeat(0x204060, 8).ToArray(); var b = Enumerable.Repeat(0xE00020, 8).ToArray(); ok(Film.Drift(null, b) == b && Film.Drift(a, b).All(x => x == 0x802040) && Film.Drift(a, a) == null, "the background drifts to the colours of the video"); ok(NowPlaying.Blend(a, b, 0)[0] == a[0] && NowPlaying.Blend(a, b, 1)[0] == b[0] && NowPlaying.Blend(a, b, .5)[0] == 0x802040, "and the glass with it"); ok(Player.Again(3, 1) && !Player.Again(60, 1) && Player.Again(60, 15), "a cover that comes after the title is noticed"); }
+          ok(Video.Code("youtube.com/watch?v=abcdefghi-_&list=RDx") == "abcdefghi-_" && Video.Code("https://www.youtube.com/watch?app=x&v=abcdefghi-_") == "abcdefghi-_" && Video.Code("youtube.com/results?search_query=v") == null && Video.Code("evil.com/?u=youtube.com/watch?v=abcdefghi-_") == null, "the code of a video");
+          Func<int, int, bool, System.Windows.Media.Imaging.BitmapSource> bars = (w, h, plain) => { int b = (w - h) / 2; var r = new Random(1); return System.Windows.Media.Imaging.BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, Enumerable.Range(0, w * h).Select(i => plain && (i % w < b || i % w >= w - b) ? 0x3B3033 + r.Next(4) : r.Next(0xFFFFFF)).ToArray(), w * 4); }; var sq = Player.Square(bars(150, 83, true)); ok(sq.PixelWidth == 81 && sq.PixelHeight == 81 && Player.Square(bars(150, 83, false)).PixelWidth == 150 && Player.Square(bars(90, 90, true)).PixelWidth == 90 && Player.Square(bars(1280, 720, true)).PixelWidth > 690, "bars beside a square cover");
+          var o = Windows.Data.Json.JsonArray.Parse("[" + rec("SONG!", "Other", 101, "null") + "," + rec("Song", "Long", 130, "null") + "," + rec("Songs", "Near", 100, "null") + ",{\"trackName\":\"Song\",\"artistName\":\"Moe\",\"duration\":null,\"plainLyrics\":\"no length\",\"syncedLyrics\":null}]"); ok(Lyrics.Pick(o, "Song", "Moe", 100).Lines[0] == "no length" && Lyrics.Others(o, "Moe - Song (prod. x)", 100).SequenceEqual(new[] { "Other" }) && Lyrics.Linked(new[] { "x", "Moe (a.k.a. OTHER)" }, "moe", "Other") && !Lyrics.Linked(new[] { "Moe (a.k.a. Other)" }, "moe", "Moe") && !Lyrics.Linked(new[] { "Moe", "Other", "Someother & Moe" }, "Moe", "Other"), "an artist with a second name, only with proof"); }
+        ok(Widgets.Columns(new List<double> { 180, 250, 100, 180, 140 }, 3).SequenceEqual(new[] { 1, 0, 2, 2, 1 }) && Widgets.Columns(new List<double> { 50, 60 }, 1).Sum() == 0 && Widgets.Columns(new List<double>(), 2).Length == 0, "previews spread over columns");
+        ok(Look.Frost(.5, 0) == 0 && Look.Frost(.3, .5) == .3 && Look.Frost(.1, 1) == 1, "glass slider: clear, normal, solid");
         ok(Live.Same(new[] { 1, 2 }, new[] { 1, 2 }) && !Live.Same(new[] { 1, 2 }, new[] { 1, 3 }) && !Live.Same(new[] { 1 }, null) && !Live.Same(new[] { 1 }, new[] { 1, 2 }), "the glass notices changes behind it");
         int[] soft = null, spare = null; Live.Soften(Enumerable.Range(0, 96 * 41).Select(i => i % 96 < 48 ? 0xC86432 : 0x0A141E).ToArray(), 96, 94, 41, ref soft, ref spare); ok(soft.Length == 24 * 11 && soft[0] == 0xC86432 && soft[263] == 0x0A141E && (soft[11] >> 16) < 0xC8 && (soft[11] >> 16) > 0x0A, "the live blur");
         var trail = Shelf.Trail(@"C:\", @"C:\a\b"); ok(trail.Count == 3 && trail[0] == @"C:\" && Shelf.Trail(@"C:\a\b", @"C:\a\b").Count == 1 && Shelf.Name(trail[0]) == @"C:\", "the way down through folders");
@@ -506,13 +550,26 @@ static class Shell
         ok(Flow.Best(rest0, sm, new Point(90, 5), 200) == 1 && Flow.Best(rest0, sm, new Point(5, 5), 200) == 0 && Flow.Best(rest0, sm, new Point(0, 900), 200) == 3 && Flow.Best(new List<Size>(), wd, new Point(50, 50), 200) == 0, "where a dragged widget goes");
         Func<string, string> wid = s => string.Join(",", Widgets.Parse(s, x => x != "date").Select(x => x.Key + (x.Value ? "+" : "")));
         ok(wid(null) == "clock,calendar+" && wid("music, clock,nonsense,music:small") == "music+,clock" && wid("system,clock:wide,weather:small,date:huge") == "system+,clock+,weather,date" && Widgets.Parse("", x => true).Count == 0, "saved widgets");
+        ok(Sheet.Out(0) == 0 && Sheet.Out(1) == 1 && Sheet.Both(0) == 0 && Sheet.Both(.5) == .5 && Sheet.Both(1) == 1, "lock screen slides all the way");
+        ok(Settings.Whole, "every setting is on a page");
+        ok(Profile.Cut(400, 200, .5, .5, 1) == new Rect(100, 0, 200, 200) && Profile.Cut(400, 200, 0, 1, 2) == new Rect(0, 100, 100, 100) && Profile.Letter("alex") == "A" && Profile.Letter("") == "?", "profile picture");
+        ok(string.Join(" ", Widgets.Spots("weather:small,music:wide,nonsense,note:wide,date:1x4,clock:5x1,system:3x2").Select(x => x.Key + string.Join("x", x.Value))) == "weather2x2 music4x1 date1x4 clock2x2 system3x2" && Widgets.Next(2, 2)[0] == 4 && Widgets.Next(4, 4)[0] == 1, "saved widget sizes");
+        { var g = Flow.Pack(new[] { new Size(20, 20), new Size(40, 10), new Size(20, 20), new Size(10, 10) }, 7, 10); ok(string.Join(" ", g.Select(r => r.X + "," + r.Y)) == "0,0 20,0 20,10 60,0", "widgets on a grid fill the gaps"); }
         ok(Widgets.Apart(TimeSpan.FromHours(-7)) == "\u22127h" && Widgets.Apart(TimeSpan.FromHours(5.5)) == "+5.5h" && Widgets.Sky(63) == "Rain" && Widgets.Sky(95) == "Thunderstorm" && Widgets.Bytes(2199023255552) == 2.0.ToString("0.0") + " TB", "widget texts");
+        Func<string, string> halo = s => { var l = Charge.Read(s, 5000); return l == null ? "no" : string.Join("|", l.Select(c => c.Name + c.Level + (c.Charging ? "+" : "") + (c.Asleep ? "z" : "") + c.Note)); }; string mouse = "{\"name\":\"M\",\"kind\":\"mouse\",\"online\":";
+        ok(halo("{\"running\":true,\"updated_unix\":4000,\"devices\":[" + mouse + "true,\"level\":99,\"charging\":false,\"seconds_left\":7200}," + mouse + "true,\"level\":40,\"charging\":true,\"seconds_left\":null}," + mouse + "false,\"asleep\":true,\"level\":null}," + mouse + "false,\"level\":9}]}") == "M992h left|M40+Charging|M-1zAsleep" && halo("{\"running\":true,\"updated_unix\":1000,\"devices\":[]}") == "no" && halo("{\"running\":false,\"updated_unix\":4999,\"devices\":[]}") == "no" && halo("{\"runn") == "no" && halo("[]") == "no" && halo("{\"running\":true,\"updated_unix\":4999,\"devices\":[]}") == "" && Charge.Guess("Some Mouse") == "mouse", "batteries from Halo Battery");
         ok(Widgets.Week(new DateTime(2026, 12, 27)) == 52 && Widgets.Week(new DateTime(2027, 1, 1)) == 53 && Widgets.Week(new DateTime(2024, 12, 30)) == 1, "week of the year"); Func<string, double, KeyValuePair<string, double>> eng = (n, v) => new KeyValuePair<string, double>(n, v);
         ok(Sensors.Busiest(new[] { eng("pid_1_luid_a_eng_0", 30), eng("pid_22_luid_a_eng_0", 25), eng("pid_1_luid_a_eng_1", 40) }) == 55 && Sensors.Busiest(new KeyValuePair<string, double>[0]) == 0 && Sensors.Rated("AMD Ryzen 5 3600X 6-Core Processor") == 105 && Sensors.Rated("13th Gen Intel(R) Core(TM) i7-13700K") == 125 && Sensors.Rated("Intel(R) Core(TM) i5-1235U") == 15 && Sensors.Rated("AMD Ryzen 7 7800X3D 8-Core Processor") == 105 && Sensors.Rated("Intel(R) Core(TM) i5-12400") == 65, "graphics load and rated power");
         ok(Player.Where(10, 5, 1, true, 100) == 15 && Player.Where(10, 5, 1, false, 100) == 10 && Player.Where(98, 5, 1, true, 100) == 100 && Player.Where(10, -3, 1, true, 100) == 10 && Player.Time(65.9) == "1:05" && Player.Time(3725) == "1:02:05" && Player.Time(-1) == "0:00", "place in a song");
         ok(AppSound.Same("Chrome", @"C:\a\chrome.exe", "", "") && AppSound.Same("Spotify.exe", @"C:\a\Spotify.exe", "", "") && AppSound.Same("A_1!App", @"C:\a\x.exe", "A_1!Other", "") && !AppSound.Same("Chrome", @"C:\a\firefox.exe", "", "") && !AppSound.Same("", "", "", "") && AppSound.Same("Vendor.Player", @"C:\a\p.exe", "", @"c:\a\P.exe"), "the sound of an app");
         { var a = new Rect(0, 30, 1920, 960); var z = new Size(130, 34); ok(Island.Edge(new Point(900, 57), z, a) == "" && Island.Edge(new Point(900, 48), z, a) == "t" && Island.Edge(new Point(40, 500), z, a) == "l" && Island.Edge(new Point(1900, 500), z, a) == "r" && Island.Edge(new Point(900, 985), z, a) == "b" && Island.Edge(new Point(10, 40), z, a) == "l" && Island.Row(900, 66, 300, 1600, false) == "B" && Island.Row(900, 66, 300, 1600, true) == "t" && Island.Row(365, 66, 300, 1600, true) == "L" && Island.Row(100, 66, 300, 1600, false) == "L" && Island.Row(1540, 66, 300, 1600, false) == "R", "island at an edge");
-          var l = Island.Tab(new Point(5, 5), "l", a, 48, 16); var o = Island.Inside(new Rect(1800, 900, 340, 160), a, 6); ok(l == new Rect(0, 30, 16, 48) && o == new Rect(1574, 824, 340, 160), "island inside the screen"); double x = 0, v = 0, most = 0; for (int i = 0; i < 200; i++) { Island.Spring(ref x, ref v, 100, .007); most = Math.Max(most, x); } ok(Math.Abs(x - 100) < .1 && most > 100 && most < 112, "island spring"); }
+          var l = Island.Tab(new Point(5, 5), "l", a, 48, 16); var o = Island.Inside(new Rect(1800, 900, 340, 160), a, 6); ok(l == new Rect(0, 30, 16, 48) && o == new Rect(1574, 824, 340, 160), "island inside the screen"); ok(DropZone.Place(new Rect(1920, 0, 1920, 1080), 600, 72, 12) == new Rect(2580, 996, 600, 72) && DropZone.Place(new Rect(0, 0, 800, 600), 900, 72, 0) == new Rect(20, 528, 760, 72), "the red part for the island"); { var r = new Rect(500, 1000, 600, 80); ok(DropZone.Pull(new Point(800, 1040), r) == 1 && DropZone.Pull(new Point(800, 700), r) == 0 && Math.Abs(DropZone.Pull(new Point(800, 860), r) - .25) < 1e-9, "the red part feels the island"); } double x = 0, v = 0, most = 0; for (int i = 0; i < 200; i++) { Island.Spring(ref x, ref v, 100, .007); most = Math.Max(most, x); } ok(Math.Abs(x - 100) < .1 && most > 100 && most < 112, "island spring"); }
+        ok(Player.Loudness(0) == 0 && Player.Loudness(1) == 1 && Math.Abs(Player.Loudness(.5) - .125) < 1e-9 && Player.Spot(1) == 1 && Player.Spot(-1) == 0 && Math.Abs(Player.Spot(Player.Loudness(.3)) - .3) < 1e-9, "volume of an app");
+        ok(BarDown(false, false, true, false, false, 0) && !BarDown(true, false, true, false, false, 0) && BarDown(true, false, true, true, true, 0) && !BarDown(true, false, false, false, false, 0) && !BarDown(false, true, true, true, true, .5) && BarDown(false, true, true, true, true, .8) && BarDown(false, true, false, false, true, 0) && !BarDown(false, true, false, false, false, 9), "menu bar comes and goes");
+        { var auto = Black.Auto; Black.Auto = () => true; ok(Black.Wanted("a=b\r\nlock at start=yes\r\nmac lock screen=yes") && !Black.Wanted("lock at start=yes\r\nmac lock screen=no") && !Black.Wanted("x lock at start=yes\nmac lock screen=yes") && !Black.Wanted(""), "black first, only when the lock screen follows"); Black.Auto = auto; }
+        ok(LockScreen.Blocks(0x5B, false, false) && LockScreen.Blocks(9, false, true) && !LockScreen.Blocks(9, false, false) && LockScreen.Blocks(0x1B, true, false) && !LockScreen.Blocks(0x1B, false, false) && LockScreen.Blocks(0x73, false, true) && !LockScreen.Blocks(0x51, true, true) && !LockScreen.Blocks(0x32, true, true) && LockScreen.Lost(7, false) && !LockScreen.Lost(7, true) && LockScreen.Lost(41, true), "lock screen: keys that lead out, and when Windows takes over");
+        ok(Stage.Soft(0) == 0 && Stage.Soft(1) == 1 && Stage.Soft(.5) == .5 && Stage.Part(.2, .3, .6) == 0 && Math.Abs(Stage.Part(.45, .3, .6) - .5) < 1e-9 && Stage.Part(2, .3, .6) == 1, "stage animation");
+        ok(Pop.Takes(0x41, false, false, false) && Pop.Takes(0x0D, false, false, false) && Pop.Takes(0x32, true, true, false) && !Pop.Takes(9, false, true, false) && !Pop.Takes(0x51, true, true, false) && !Pop.Takes(0x5B, false, false, true) && !Pop.Takes(0x53, false, false, true) && !Pop.Takes(0x2C, false, false, false) && !Pop.Takes(0x10, false, false, false) && !Pop.Takes(0xE8, false, false, false), "keys for a panel over a fullscreen app");
         int odd = 0; ok(new[] { true, true, true, false, true, true, true }.All(o => !Banner.Keep(false, o, ref odd)) && Banner.Keep(false, true, ref odd) && !Banner.Keep(false, false, ref odd) && Banner.Keep(true, false, ref odd), "Windows' own pop-up stays only while it is odd");
         ok(Banner.Over(6, 0, true, false, false) && !Banner.Over(6, 0, false, false, false) && !Banner.Over(6, 10, true, false, false) && Banner.Over(11, 10, false, false, false) && !Banner.Over(11, 10, false, true, false) && Banner.Over(1, 10, true, true, false), "how long pop-ups stay");
         ok(Bar.Format(true, true, true, false) == "ddd d MMM  HH:mm" && Bar.Format(false, false, false, true) == "h:mm:ss tt" && Bar.Format(true, false, true, false) == "ddd  HH:mm", "the clock's format");
